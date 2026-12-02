@@ -290,6 +290,39 @@ describe('RPUSBController: 장치 모드 엔드포인트 버퍼', () => {
     expect(dev.dpramRead(bufferControl(1, false)) & BUF_AVAILABLE).toBe(BUF_AVAILABLE);
   });
 
+  it('이중 버퍼 IN은 buf0, buf1 순으로 나가고 RESET_SEL이 선택을 buf0으로 되돌린다', () => {
+    const dev = device();
+    const EP_DOUBLE = 1 << 30;
+    const RESET_SEL = 1 << 12;
+    dev.dpramWrite(
+      endpointControl(1, false),
+      EP_CTRL_ENABLE | EP_DOUBLE | EP_CTRL_INTERRUPT_PER_BUFFER | EP_CTRL_TYPE_BULK | BASE,
+    );
+    dev.dpramWrite(BASE, 0x000000a0); // buf0
+    dev.dpramWrite(BASE + 64, 0x000000b0); // buf1
+    dev.dpramWrite(
+      bufferControl(1, false),
+      (((BUF_AVAILABLE | BUF_FULL | 1) << 16) | BUF_AVAILABLE | BUF_FULL | 1) >>> 0,
+    );
+    dev.clock.advance(10);
+    expect(dev.written).toEqual([
+      { endpoint: 1, data: [0xa0] },
+      { endpoint: 1, data: [0xb0] },
+    ]);
+
+    // 두 버퍼를 보낸 뒤 선택은 buf0이다. buf0을 다시 준비하면 보내고 선택은 buf1이 된다.
+    dev.dpramWrite(bufferControl(1, false), BUF_AVAILABLE | BUF_FULL | 1);
+    dev.clock.advance(10);
+    // 선택이 buf1이라 buf0만 준비해서는 보내지 않는다.
+    dev.dpramWrite(bufferControl(1, false), BUF_AVAILABLE | BUF_FULL | 1);
+    dev.clock.advance(10);
+    expect(dev.written).toHaveLength(3);
+    dev.dpramWrite(bufferControl(1, false), BUF_AVAILABLE | BUF_FULL | 1 | RESET_SEL);
+    dev.clock.advance(10);
+    expect(dev.written).toHaveLength(4);
+    expect(dev.dpramRead(bufferControl(1, false)) & RESET_SEL).toBe(0);
+  });
+
   it('AVAILABLE 없이 쓴 버퍼 제어 값은 전송을 시작하지 않는다', () => {
     const dev = device();
     configure(dev, 1, false);

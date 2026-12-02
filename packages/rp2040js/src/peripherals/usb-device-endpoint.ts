@@ -9,6 +9,7 @@ const USB_BUF_CTRL_AVAILABLE = 1 << 10;
 const USB_BUF_CTRL_FULL = 1 << 15;
 const USB_BUF_CTRL_LAST_BUFF = 1 << 14;
 const USB_BUF_CTRL_DATA1_PID = 1 << 13;
+const USB_BUF_CTRL_RESET_SEL = 1 << 12;
 const USB_BUF_CTRL_LEN_MASK = 0x3ff;
 const USB_BUF1_SHIFT = 16;
 const USB_BUF1_OFFSET = 64;
@@ -70,10 +71,24 @@ export class UsbDeviceEndpoint {
 
   /** 버퍼 제어 레지스터에 값을 썼다. 값은 이미 DPRAM에 들어 있다. */
   bufferControlWritten() {
+    this.applyResetSelect();
     if (this.out) {
       this.armRead();
     } else {
       this.sendAvailable();
+    }
+  }
+
+  /**
+   * RESET_SEL(표 417 12번 비트, 장치 전용)이 켜져 있으면 선택을 buf0으로 되돌리고 비트를 지운다.
+   * 실제 컨트롤러는 전송이 끝날 때 지운다(379쪽). 에뮬레이터는 쓰는 즉시 반영하고 비트를 지운다.
+   */
+  private applyResetSelect() {
+    const offset = this.bufferControlOffset;
+    const word = this.dpram.readUint32(offset);
+    if (word & USB_BUF_CTRL_RESET_SEL) {
+      this.select = 0;
+      this.dpram.writeUint32(offset, (word & ~USB_BUF_CTRL_RESET_SEL) >>> 0);
     }
   }
 

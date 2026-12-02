@@ -10,6 +10,7 @@ const AVAILABLE1 = AVAILABLE0 << 16;
 const FULL1 = FULL0 << 16;
 const PID1 = PID0 << 16;
 const LAST1 = LAST0 << 16;
+const RESET_SEL = 1 << 12;
 
 // 엔드포인트 제어 레지스터 비트(표 416)
 const EP_DOUBLE_BUFFERED = 1 << 30;
@@ -289,5 +290,52 @@ describe('UsbDeviceEndpoint: OUT 전송', () => {
       expect(dataAt(0, 1)).toEqual([3]);
       expect(dataAt(1, 1)).toEqual([2]);
     });
+  });
+});
+
+describe('UsbDeviceEndpoint: RESET_SEL(buffer select 초기화)', () => {
+  it('IN: buf1이 선택된 상태에서 RESET_SEL을 쓰면 buf0부터 다시 보낸다', () => {
+    const env = setup({ doubleBuffered: true });
+    env.fill(0, [0xa0]);
+    env.writeBufferControl(AVAILABLE0 | FULL0 | 1); // buf0 전송 뒤 선택은 buf1
+    env.writeBufferControl(AVAILABLE0 | FULL0 | 1);
+    expect(writes(env.events)).toEqual([[0xa0]]); // buf1을 기다리는 중
+    env.writeBufferControl(AVAILABLE0 | FULL0 | 1 | RESET_SEL);
+    expect(writes(env.events)).toEqual([[0xa0], [0xa0]]);
+  });
+
+  it('IN: 보내지 않는 쓰기에서도 선택을 되돌리고 RESET_SEL 비트를 지운다', () => {
+    const env = setup({ doubleBuffered: true });
+    env.writeBufferControl(AVAILABLE0 | FULL0 | 1); // 선택은 buf1
+    env.writeBufferControl(RESET_SEL);
+    expect(env.bufferControl()).toBe(0);
+    env.writeBufferControl(AVAILABLE0 | FULL0 | 1);
+    expect(writes(env.events)).toHaveLength(2); // 되돌린 buf0에서 바로 보낸다
+  });
+
+  it('IN: 단일 버퍼는 RESET_SEL이 있어도 buf0을 쓴다', () => {
+    const env = setup();
+    env.writeBufferControl(AVAILABLE0 | FULL0 | 1 | RESET_SEL);
+    env.writeBufferControl(AVAILABLE0 | FULL0 | 1);
+    expect(writes(env.events)).toHaveLength(2);
+    expect(env.bufferControl() & RESET_SEL).toBe(0);
+  });
+
+  it('OUT: buf1이 선택된 상태에서 RESET_SEL을 쓰면 buf0에 채운다', () => {
+    const env = setup({ out: true, doubleBuffered: true });
+    env.writeBufferControl(AVAILABLE0 | 4);
+    env.endpoint.readDone(new Uint8Array([1])); // 선택은 buf1
+    env.writeBufferControl(AVAILABLE0 | 4 | RESET_SEL);
+    env.endpoint.readDone(new Uint8Array([2]));
+    expect(Array.from(env.bytes.slice(BUFFER_BASE, BUFFER_BASE + 1))).toEqual([2]);
+    expect(env.bufferControl() & RESET_SEL).toBe(0);
+  });
+
+  it('컨트롤러 리셋은 선택을 buf0으로 되돌린다', () => {
+    const env = setup({ doubleBuffered: true });
+    env.writeBufferControl(AVAILABLE0 | FULL0 | 1); // 선택은 buf1
+    env.endpoint.reset();
+    env.writeBufferControl(AVAILABLE0 | FULL0 | 1);
+    expect(writes(env.events)).toHaveLength(2);
   });
 });
