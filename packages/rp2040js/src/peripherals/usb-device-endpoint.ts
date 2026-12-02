@@ -4,10 +4,11 @@
 // 호스트 쪽 동작(UsbEndpointHost)만 주입받는다.
 
 const USB_CTRL_DOUBLE_BUF = 1 << 30;
-const USB_CTRL_INTERRUPT_PER_TRANSFER = 1 << 29;
 
 const USB_BUF_CTRL_AVAILABLE = 1 << 10;
 const USB_BUF_CTRL_FULL = 1 << 15;
+const USB_BUF_CTRL_LAST_BUFF = 1 << 14;
+const USB_BUF_CTRL_DATA1_PID = 1 << 13;
 const USB_BUF_CTRL_LEN_MASK = 0x3ff;
 const USB_BUF1_SHIFT = 16;
 const USB_BUF1_OFFSET = 64;
@@ -39,6 +40,9 @@ export interface UsbEndpointHost {
 }
 
 export class UsbDeviceEndpoint {
+  /** 다음 전송에 쓸 버퍼 번호. 이중 버퍼에서만 뒤집힌다(§4.1.2.7.4, 379쪽). */
+  private select = 0;
+
   constructor(
     readonly endpoint: number,
     readonly out: boolean,
@@ -64,51 +68,70 @@ export class UsbDeviceEndpoint {
 
   /** 버퍼 제어 레지스터에 `value`를 썼다. */
   bufferControlWritten(value: number) {
+    if (this.out) {
+      this.armOutLegacy(value);
+    } else {
+      this.sendAvailable();
+    }
+  }
+
+  /** 이중 버퍼 엔드포인트인지 */
+  private get doubleBuffered() {
+    if (this.endpoint === 0) {
+      return false;
+    }
+    return !!(this.dpram.readUint32(this.controlOffset) & USB_CTRL_DOUBLE_BUF);
+  }
+
+  /**
+   * IN 토큰 처리(§4.1.2.8.2, 380쪽): 선택된 버퍼의 AVAILABLE과 FULL이 모두 켜져 있을 때만 보낸다.
+   * 보낸 뒤에는 그 절반에 길이·PID·LAST_BUFF만 남기고 나머지는 0으로 쓰며, 이중 버퍼면 선택을 다른 쪽으로 넘긴다.
+   * 에뮬레이터는 토큰을 기다리지 않고 버퍼가 준비되는 대로 보내므로, 준비된 버퍼가 이어지면 한 번에 모두 보낸다.
+   */
+  private sendAvailable() {
+    const offset = this.bufferControlOffset;
+    const doubleBuffered = this.doubleBuffered;
+    for (let count = doubleBuffered ? 2 : 1; count > 0; count--) {
+      const word = this.dpram.readUint32(offset);
+      const shift = this.select * USB_BUF1_SHIFT;
+      const half = (word >>> shift) & 0xffff;
+      if (!(half & USB_BUF_CTRL_AVAILABLE) || !(half & USB_BUF_CTRL_FULL)) {
+        return;
+      }
+      const length = half & USB_BUF_CTRL_LEN_MASK;
+      const bufferOffset = this.bufferOffset + this.select * USB_BUF1_OFFSET;
+      this.logStart(bufferOffset, length);
+      const sent = half & (USB_BUF_CTRL_DATA1_PID | USB_BUF_CTRL_LAST_BUFF | USB_BUF_CTRL_LEN_MASK);
+      const kept = word & ~(0xffff << shift);
+      this.dpram.writeUint32(offset, (kept | (sent << shift)) >>> 0);
+      const buffer = this.dpram.slice(bufferOffset, length);
+      this.host.bufferDone(this.endpoint, false);
+      this.host.scheduleWrite(this.endpoint, buffer);
+      if (doubleBuffered) {
+        this.select ^= 1;
+      }
+    }
+  }
+
+  /** 기존 OUT 처리. 이후 단계에서 규칙대로 바꾼다. */
+  private armOutLegacy(value: number) {
     if (!(value & USB_BUF_CTRL_AVAILABLE)) {
       return;
     }
     const offset = this.bufferControlOffset;
-    let doubleBuffer = false;
-    let interrupt = true;
-    if (this.endpoint !== 0) {
-      const control = this.dpram.readUint32(this.controlOffset);
-      doubleBuffer = !!(control & USB_CTRL_DOUBLE_BUF);
-      interrupt = !!(control & USB_CTRL_INTERRUPT_PER_TRANSFER);
-    }
-
+    const doubleBuffer = this.doubleBuffered;
     if (doubleBuffer && (value >> USB_BUF1_SHIFT) & USB_BUF_CTRL_AVAILABLE) {
       const bufferLength = (value >> USB_BUF1_SHIFT) & USB_BUF_CTRL_LEN_MASK;
-      const bufferOffset = this.bufferOffset + USB_BUF1_OFFSET;
-      this.logStart(bufferOffset, bufferLength);
+      this.logStart(this.bufferOffset + USB_BUF1_OFFSET, bufferLength);
       value &= ~(USB_BUF_CTRL_AVAILABLE << USB_BUF1_SHIFT);
       this.dpram.writeUint32(offset, value);
-      if (this.out) {
-        this.host.startRead(this.endpoint, bufferLength);
-      } else {
-        value &= ~(USB_BUF_CTRL_FULL << USB_BUF1_SHIFT);
-        this.dpram.writeUint32(offset, value);
-        const buffer = this.dpram.slice(bufferOffset, bufferLength);
-        this.host.bufferDone(this.endpoint, false);
-        this.host.scheduleWrite(this.endpoint, buffer);
-      }
+      this.host.startRead(this.endpoint, bufferLength);
     }
-
     const bufferLength = value & USB_BUF_CTRL_LEN_MASK;
-    const bufferOffset = this.bufferOffset;
-    this.logStart(bufferOffset, bufferLength);
+    this.logStart(this.bufferOffset, bufferLength);
     value &= ~USB_BUF_CTRL_AVAILABLE;
     this.dpram.writeUint32(offset, value);
-    if (this.out) {
-      this.host.startRead(this.endpoint, bufferLength);
-    } else {
-      value &= ~USB_BUF_CTRL_FULL;
-      this.dpram.writeUint32(offset, value);
-      const buffer = this.dpram.slice(bufferOffset, bufferLength);
-      if (interrupt || !doubleBuffer) {
-        this.host.bufferDone(this.endpoint, false);
-      }
-      this.host.scheduleWrite(this.endpoint, buffer);
-    }
+    this.host.startRead(this.endpoint, bufferLength);
   }
 
   /** 호스트가 OUT 데이터 `buffer`를 보냈다. */

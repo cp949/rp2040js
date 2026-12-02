@@ -276,6 +276,18 @@ describe('RPUSBController: 장치 모드 엔드포인트 버퍼', () => {
     expect(dev.buffStatus()).toBe(1 << 1); // EP0_OUT
   });
 
+  it('IN 버퍼에 FULL이 없으면 AVAILABLE만 있어도 보내지 않는다(§4.1.2.8.2)', () => {
+    const dev = device();
+    configure(dev, 1, false);
+    dev.dpramWrite(bufferControl(1, false), BUF_AVAILABLE | 3);
+
+    dev.clock.advance(10);
+
+    expect(dev.written).toEqual([]);
+    expect(dev.buffStatus()).toBe(0);
+    expect(dev.dpramRead(bufferControl(1, false)) & BUF_AVAILABLE).toBe(BUF_AVAILABLE);
+  });
+
   it('AVAILABLE 없이 쓴 버퍼 제어 값은 전송을 시작하지 않는다', () => {
     const dev = device();
     configure(dev, 1, false);

@@ -1,0 +1,175 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { UsbDeviceEndpoint, UsbEndpointDpram, UsbEndpointHost } from './usb-device-endpoint.js';
+
+// 버퍼 제어 레지스터 비트(표 417)
+const AVAILABLE0 = 1 << 10;
+const FULL0 = 1 << 15;
+const PID0 = 1 << 13;
+const LAST0 = 1 << 14;
+const AVAILABLE1 = AVAILABLE0 << 16;
+const FULL1 = FULL0 << 16;
+const PID1 = PID0 << 16;
+const LAST1 = LAST0 << 16;
+
+// 엔드포인트 제어 레지스터 비트(표 416)
+const EP_DOUBLE_BUFFERED = 1 << 30;
+
+const ENDPOINT = 1;
+const BUFFER_BASE = 0x180;
+// EP1 IN의 엔드포인트 제어 레지스터와 버퍼 제어 레지스터 위치
+const IN_CONTROL = 0x08;
+const IN_BUFFER_CONTROL = 0x88;
+
+type HostEvent =
+  | { type: 'write'; data: number[] }
+  | { type: 'read'; length: number }
+  | { type: 'done'; out: boolean };
+
+/** DPRAM 4KB와 호스트 동작 기록을 갖춘 시험용 환경 */
+function setup(options: { doubleBuffered?: boolean; out?: boolean } = {}) {
+  const bytes = new Uint8Array(4096);
+  const view = new DataView(bytes.buffer);
+  const dpram: UsbEndpointDpram = {
+    readUint32: (offset) => view.getUint32(offset, true),
+    writeUint32: (offset, value) => view.setUint32(offset, value, true),
+    slice: (offset, length) => bytes.slice(offset, offset + length),
+    set: (data, offset) => bytes.set(data, offset),
+  };
+  const events: HostEvent[] = [];
+  const host: UsbEndpointHost = {
+    startRead: (_endpoint, length) => events.push({ type: 'read', length }),
+    scheduleWrite: (_endpoint, buffer) => events.push({ type: 'write', data: [...buffer] }),
+    bufferDone: (_endpoint, out) => events.push({ type: 'done', out }),
+    debug: () => {},
+  };
+  const out = options.out ?? false;
+  const controlOffset = IN_CONTROL + (out ? 4 : 0);
+  const bufferControlOffset = IN_BUFFER_CONTROL + (out ? 4 : 0);
+  view.setUint32(
+    controlOffset,
+    (options.doubleBuffered ? EP_DOUBLE_BUFFERED : 0) | BUFFER_BASE,
+    true,
+  );
+  const endpoint = new UsbDeviceEndpoint(ENDPOINT, out, dpram, host);
+  return {
+    endpoint,
+    events,
+    bytes,
+    /** 버퍼 제어 레지스터에 값을 쓰고 모듈에 알린다. 버스가 DPRAM 쓰기 뒤에 하는 일과 같다. */
+    writeBufferControl(value: number) {
+      view.setUint32(bufferControlOffset, value >>> 0, true);
+      endpoint.bufferControlWritten(value >>> 0);
+    },
+    bufferControl: () => view.getUint32(bufferControlOffset, true),
+    /** buf0·buf1 데이터 영역에 바이트를 채운다. */
+    fill(half: 0 | 1, data: number[]) {
+      bytes.set(data, BUFFER_BASE + half * 64);
+    },
+  };
+}
+
+const writes = (events: HostEvent[]) =>
+  events
+    .filter((event) => event.type === 'write')
+    .map((event) => (event as { data: number[] }).data);
+
+describe('UsbDeviceEndpoint: IN 전송', () => {
+  let env: ReturnType<typeof setup>;
+
+  describe('단일 버퍼', () => {
+    beforeEach(() => {
+      env = setup();
+    });
+
+    it('AVAILABLE과 FULL이 모두 켜져 있으면 buf0 데이터를 호스트에 보낸다', () => {
+      env.fill(0, [1, 2, 3]);
+      env.writeBufferControl(AVAILABLE0 | FULL0 | 3);
+      expect(writes(env.events)).toEqual([[1, 2, 3]]);
+    });
+
+    it('FULL이 꺼져 있으면 보내지 않는다', () => {
+      env.fill(0, [1, 2, 3]);
+      env.writeBufferControl(AVAILABLE0 | 3);
+      expect(env.events).toEqual([]);
+      // 보내지 않았으므로 AVAILABLE도 그대로다.
+      expect(env.bufferControl() & AVAILABLE0).toBe(AVAILABLE0);
+    });
+
+    it('AVAILABLE이 꺼져 있으면 보내지 않는다', () => {
+      env.writeBufferControl(FULL0 | 3);
+      expect(env.events).toEqual([]);
+    });
+
+    it('보낸 뒤 AVAILABLE·FULL을 지우고 길이·PID·LAST_BUFF만 남기며 나머지는 0으로 쓴다', () => {
+      const stall = 1 << 11;
+      env.writeBufferControl(AVAILABLE0 | FULL0 | PID0 | LAST0 | stall | 5);
+      expect(env.bufferControl()).toBe(PID0 | LAST0 | 5);
+    });
+
+    it('buf1 쪽 비트가 켜져 있어도 buf1을 보지 않는다', () => {
+      env.fill(1, [9, 9]);
+      env.writeBufferControl(AVAILABLE0 | FULL0 | 1 | AVAILABLE1 | FULL1 | (2 << 16));
+      expect(writes(env.events)).toEqual([[0]]);
+      // buf1 쪽은 손대지 않는다.
+      expect(env.bufferControl() >>> 16).toBe((AVAILABLE0 | FULL0 | 2) >>> 0);
+    });
+
+    it('연속으로 보내도 항상 buf0을 쓴다', () => {
+      env.fill(0, [7]);
+      env.writeBufferControl(AVAILABLE0 | FULL0 | 1);
+      env.writeBufferControl(AVAILABLE0 | FULL0 | 1);
+      expect(writes(env.events)).toEqual([[7], [7]]);
+    });
+  });
+
+  describe('이중 버퍼', () => {
+    beforeEach(() => {
+      env = setup({ doubleBuffered: true });
+      env.fill(0, [0xa0, 0xa1]);
+      env.fill(1, [0xb0, 0xb1, 0xb2]);
+    });
+
+    it('buf0이 먼저 나가고 그다음 buf1이 나간다', () => {
+      env.writeBufferControl((AVAILABLE1 | FULL1 | (3 << 16) | AVAILABLE0 | FULL0 | 2) >>> 0);
+      expect(writes(env.events)).toEqual([
+        [0xa0, 0xa1],
+        [0xb0, 0xb1, 0xb2],
+      ]);
+    });
+
+    it('두 버퍼를 보낸 뒤 각 절반에 길이·PID·LAST_BUFF만 남긴다', () => {
+      env.writeBufferControl(
+        (AVAILABLE1 | FULL1 | PID1 | LAST1 | (3 << 16) | AVAILABLE0 | FULL0 | 2) >>> 0,
+      );
+      expect(env.bufferControl()).toBe((PID1 | LAST1 | (3 << 16) | 2) >>> 0);
+    });
+
+    it('buf0이 준비되지 않았으면 buf1만 준비돼도 보내지 않는다', () => {
+      env.writeBufferControl((AVAILABLE1 | FULL1 | (3 << 16)) >>> 0);
+      expect(env.events).toEqual([]);
+    });
+
+    it('buf0을 준비하면 그제서야 buf0, buf1 순으로 나간다', () => {
+      env.writeBufferControl((AVAILABLE1 | FULL1 | (3 << 16)) >>> 0);
+      env.writeBufferControl((AVAILABLE1 | FULL1 | (3 << 16) | AVAILABLE0 | FULL0 | 2) >>> 0);
+      expect(writes(env.events)).toEqual([
+        [0xa0, 0xa1],
+        [0xb0, 0xb1, 0xb2],
+      ]);
+    });
+
+    it('한 번에 하나씩 채워도 buf0 → buf1 → buf0 순서로 번갈아 나간다', () => {
+      env.writeBufferControl(AVAILABLE0 | FULL0 | 2);
+      env.writeBufferControl((AVAILABLE1 | FULL1 | (3 << 16)) >>> 0);
+      env.fill(0, [0xc0]);
+      env.writeBufferControl(AVAILABLE0 | FULL0 | 1); // 두 번 보낸 뒤 선택은 다시 buf0
+      expect(writes(env.events)).toEqual([[0xa0, 0xa1], [0xb0, 0xb1, 0xb2], [0xc0]]);
+    });
+
+    it('선택된 버퍼가 아닌 쪽만 준비돼 있으면 선택된 쪽이 준비될 때까지 기다린다', () => {
+      env.writeBufferControl(AVAILABLE0 | FULL0 | 2); // buf0 전송, 다음 선택은 buf1
+      env.writeBufferControl(AVAILABLE0 | FULL0 | 2); // buf0만 다시 준비
+      expect(writes(env.events)).toEqual([[0xa0, 0xa1]]);
+    });
+  });
+});
