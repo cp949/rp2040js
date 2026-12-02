@@ -260,7 +260,8 @@ export class Interpolator {
     this.lane0 = u32(do_blend ? alpha1 : do_clamp ? clamp0 : addresult0);
     this.lane1 = u32(do_blend ? blend1 : addresult1);
     this.result0 = do_blend ? this.lane0 : u32(this.lane0 | (ctrl0.forceMSB << 28));
-    this.result1 = u32(this.lane1 | (ctrl0.forceMSB << 28));
+    // lane1의 FORCE_MSB는 CTRL_LANE1에 있다(표 60)
+    this.result1 = u32(this.lane1 | (ctrl1.forceMSB << 28));
     this.result2 = u32(addresult2);
 
     ctrl0.overf0 = overf0;

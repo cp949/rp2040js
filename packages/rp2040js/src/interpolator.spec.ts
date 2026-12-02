@@ -333,3 +333,42 @@ describe('Interpolator FORCE_MSB', () => {
     expect(read(interp0, ACCUM0_ADD)).toBe(0x5);
   });
 });
+
+// 표 60: lane1의 FORCE_MSB는 CTRL_LANE1에 있다
+describe('Interpolator lane1 FORCE_MSB', () => {
+  it('lane1 결과는 CTRL_LANE1의 FORCE_MSB를 쓴다', () => {
+    const interp0 = new Interpolator(0);
+    interp0.write(CTRL_LANE1, ctrl({ forceMSB: 0b10 }));
+    interp0.write(BASE1, 0x10);
+
+    expect(read(interp0, PEEK_LANE1)).toBe(0x20000010);
+  });
+
+  it('lane1 결과는 CTRL_LANE0의 FORCE_MSB를 쓰지 않는다', () => {
+    const interp0 = new Interpolator(0);
+    interp0.write(CTRL_LANE0, ctrl({ forceMSB: 0b11 }));
+    interp0.write(BASE1, 0x10);
+
+    expect(read(interp0, PEEK_LANE1)).toBe(0x10);
+    expect(read(interp0, PEEK_LANE0)).toBe(0x30000000);
+  });
+
+  it('lane1 POP도 FORCE_MSB 없는 값을 ACCUM1에 되돌린다', () => {
+    const interp0 = new Interpolator(0);
+    interp0.write(CTRL_LANE1, ctrl({ forceMSB: 0b11 }));
+    interp0.write(BASE1, 0x10);
+
+    expect(read(interp0, POP_LANE1)).toBe(0x30000010);
+    expect(read(interp0, ACCUM1)).toBe(0x10);
+  });
+
+  it('blend 모드의 lane1 보간 결과도 CTRL_LANE1의 FORCE_MSB를 받는다', () => {
+    const interp0 = new Interpolator(0);
+    interp0.write(CTRL_LANE0, ctrl({ blend: true }));
+    interp0.write(CTRL_LANE1, ctrl({ forceMSB: 0b01 }));
+    interp0.write(BASE0, 100);
+    interp0.write(BASE1, 100);
+
+    expect(read(interp0, PEEK_LANE1)).toBe(0x10000064);
+  });
+});
