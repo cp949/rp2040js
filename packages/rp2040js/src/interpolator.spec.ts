@@ -373,7 +373,8 @@ describe('Interpolator lane1 FORCE_MSB', () => {
   });
 });
 
-// 표 61·62: ACCUMx_ADD에 쓴 값은 ACCUMx에 더해지고, 읽으면 lane의 raw shift·mask 값이다
+// 표 61·62: ACCUMx_ADD의 쓰기 필드는 RW 23:0이고 31:24는 예약이다.
+// 쓴 값은 ACCUMx에 더해지고, 읽으면 lane의 raw shift·mask 값이다(32비트)
 describe('Interpolator ACCUM_ADD', () => {
   it('ACCUM0_ADD 쓰기가 32비트로 감긴다', () => {
     const interp0 = new Interpolator(0);
@@ -386,11 +387,23 @@ describe('Interpolator ACCUM_ADD', () => {
 
   it('ACCUM1_ADD 쓰기가 32비트로 감긴다', () => {
     const interp1 = new Interpolator(1);
-    interp1.write(ACCUM1, 5);
+    interp1.write(ACCUM1, 0xffffff00);
 
-    interp1.write(ACCUM1_ADD, 0xffffffff);
+    interp1.write(ACCUM1_ADD, 0x1ff);
 
-    expect(read(interp1, ACCUM1)).toBe(4);
+    expect(read(interp1, ACCUM1)).toBe(0xff);
+  });
+
+  it('쓰기 값의 31:24비트(예약)는 더하지 않는다', () => {
+    const interp0 = new Interpolator(0);
+    interp0.write(ACCUM0, 0x10);
+    interp0.write(ACCUM1, 0x20);
+
+    interp0.write(ACCUM0_ADD, 0xff000005);
+    interp0.write(ACCUM1_ADD, 0xffffffff);
+
+    expect(read(interp0, ACCUM0)).toBe(0x15);
+    expect(read(interp0, ACCUM1)).toBe(0x20 + 0xffffff);
   });
 
   it('감긴 누산기에서 lane의 raw 값을 읽는다', () => {
@@ -410,11 +423,10 @@ describe('Interpolator ACCUM_ADD', () => {
     interp0.write(ACCUM0, -1);
     interp0.write(BASE0, -1000);
     interp0.write(ACCUM1, -2);
-    interp0.write(ACCUM1_ADD, -1);
 
     expect(read(interp0, ACCUM0)).toBe(0xffffffff);
     expect(read(interp0, BASE0)).toBe(0xfffffc18);
-    expect(read(interp0, ACCUM1)).toBe(0xfffffffd);
+    expect(read(interp0, ACCUM1)).toBe(0xfffffffe);
   });
 });
 

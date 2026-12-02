@@ -22,6 +22,10 @@ const ACCUM0_ADD = 0x34;
 const ACCUM1_ADD = 0x38;
 const BASE_1AND0 = 0x3c;
 
+// ACCUMx_ADD의 쓰기 필드는 RW 23:0이고 31:24는 예약이다(표 61·62). 읽기는 32비트다.
+// 실물 칩으로 확인하지 않았고 데이터시트 필드 정의를 따른 해석이다.
+const ACCUM_ADD_MASK = 0xffffff;
+
 export class InterpolatorConfig {
   shift = 0;
   maskLSB = 0;
@@ -175,10 +179,10 @@ export class Interpolator {
         this.ctrl1 = value;
         break;
       case ACCUM0_ADD:
-        this.accum0 = u32(this.accum0 + value);
+        this.accum0 = u32(this.accum0 + (value & ACCUM_ADD_MASK));
         break;
       case ACCUM1_ADD:
-        this.accum1 = u32(this.accum1 + value);
+        this.accum1 = u32(this.accum1 + (value & ACCUM_ADD_MASK));
         break;
       case BASE_1AND0:
         this.setBase01(value);
