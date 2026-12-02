@@ -417,3 +417,32 @@ describe('Interpolator ACCUM_ADD', () => {
     expect(read(interp0, ACCUM1)).toBe(0xfffffffd);
   });
 });
+
+// §2.3.1.8(쪽 35): blend의 PEEK0·POP0는 결과 31:24비트가 0이므로 FORCE_MSB를 넣지 않는다
+describe('Interpolator blend lane0 FORCE_MSB', () => {
+  function blendWithForceMSB() {
+    const interp0 = new Interpolator(0);
+    interp0.write(CTRL_LANE0, ctrl({ blend: true, forceMSB: 0b11 }));
+    interp0.write(CTRL_LANE1, ctrl());
+    interp0.write(ACCUM1, 0x1ab);
+    return interp0;
+  }
+
+  it('PEEK0은 lane1 값의 하위 8비트만 돌려주고 FORCE_MSB를 넣지 않는다', () => {
+    expect(read(blendWithForceMSB(), PEEK_LANE0)).toBe(0xab);
+  });
+
+  it('POP0도 FORCE_MSB 없이 alpha를 돌려주고 ACCUM0에 alpha를 되돌린다', () => {
+    const interp0 = blendWithForceMSB();
+
+    expect(read(interp0, POP_LANE0)).toBe(0xab);
+    expect(read(interp0, ACCUM0)).toBe(0xab);
+  });
+
+  it('blend가 아니면 같은 FORCE_MSB가 PEEK0의 29:28비트에 들어간다', () => {
+    const interp0 = new Interpolator(0);
+    interp0.write(CTRL_LANE0, ctrl({ forceMSB: 0b11 }));
+
+    expect(read(interp0, PEEK_LANE0)).toBe(0x30000000);
+  });
+});

@@ -261,6 +261,10 @@ export class Interpolator {
     // 내부 32비트 경로(누산기 되돌림)는 lane0·lane1 값을 그대로 쓴다.
     this.lane0 = u32(do_blend ? alpha1 : do_clamp ? clamp0 : addresult0);
     this.lane1 = u32(do_blend ? blend1 : addresult1);
+    // blend 모드의 lane0(PEEK0·POP0)는 FORCE_MSB를 넣지 않는다.
+    // 표 59의 일반 규칙은 FORCE_MSB를 29:28비트에 OR한다고 하지만,
+    // §2.3.1.8(쪽 35)은 blend의 PEEK0·POP0 결과 31:24비트를 0이라고 적는다.
+    // 두 규칙이 겹치면 31:24비트가 0이어야 하는 쪽을 따른다.
     this.result0 = do_blend ? this.lane0 : u32(this.lane0 | (ctrl0.forceMSB << 28));
     // lane1의 FORCE_MSB는 CTRL_LANE1에 있다(표 60)
     this.result1 = u32(this.lane1 | (ctrl1.forceMSB << 28));
