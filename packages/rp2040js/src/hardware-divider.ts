@@ -1,3 +1,5 @@
+import { s32, u32 } from './utils/bit.js';
+
 /**
  * SIO 나눗셈기 하나(§2.3.1.5). 코어마다 하나씩 있다.
  * 레지스터는 `read`·`write`의 블록 상대 오프셋으로만 접근한다.
@@ -48,7 +50,9 @@ export class HardwareDivider {
   }
 
   /** 블록 상대 오프셋의 레지스터에 쓴다. 쓸 수 없는 오프셋(`CSR`)이면 `false`를 돌려준다. */
-  write(offset: number, value: number): boolean {
+  write(offset: number, input: number): boolean {
+    // 버스가 넘기는 값은 부호가 섞일 수 있어 레지스터 폭인 부호 없는 32비트로 맞춘다
+    const value = u32(input);
     switch (offset) {
       case UDIVIDEND:
         this.dividend = value;
@@ -80,7 +84,12 @@ export class HardwareDivider {
 
   private divide(signed: boolean) {
     if (this.divisor == 0) {
-      this.quotient = this.dividend > 0 ? -1 : 1;
+      // 데이터시트에 규칙 없음, 기존 실물 테스트값과 맞는 모델이다(§2.3.1.5는 0 나누기를 적지 않는다).
+      // 크기로 부호 없는 나눗셈을 하면 몫이 0xffffffff이고 나머지는 나뉘는 수다.
+      // 부호 있는 나눗셈은 두 수의 부호가 다르면 몫의 부호를 뒤집는다. 0은 양수로 보므로
+      // 나뉘는 수가 음수일 때만 뒤집힌다. CPU가 쓴 값은 u32로 저장되어 있어 s32로 해석해 정한다.
+      const flipSign = signed && s32(this.dividend) < 0;
+      this.quotient = flipSign ? u32(-0xffffffff) : 0xffffffff;
       this.remainder = this.dividend;
     } else {
       if (signed) {

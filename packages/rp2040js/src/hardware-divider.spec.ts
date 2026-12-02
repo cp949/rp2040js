@@ -133,3 +133,41 @@ describe('HardwareDivider CSR와 사이클(§2.3.1.5, 표 47)', () => {
     expect(divider.read(0x1c)).toBeUndefined();
   });
 });
+
+// §2.3.1.5에 0으로 나누기 규칙이 없다. 기존 실물 테스트값과 맞는 모델을 쓴다.
+describe('HardwareDivider 0으로 나누기', () => {
+  function raw(signed: boolean, dividend: number, divisor: number) {
+    const { divider } = createDivider();
+    divider.write(signed ? SDIVIDEND : UDIVIDEND, dividend);
+    divider.write(signed ? SDIVISOR : UDIVISOR, divisor);
+    return { quotient: read(divider, QUOTIENT), remainder: read(divider, REMAINDER) };
+  }
+
+  it('부호 없는 123456 / 0은 몫 0xffffffff 나머지 123456이다', () => {
+    expect(raw(false, 123456, 0)).toEqual({ quotient: 0xffffffff, remainder: 123456 });
+  });
+
+  it('부호 없는 0x80000000 / 0은 나뉘는 수를 양수로 보고 몫 0xffffffff를 낸다', () => {
+    expect(raw(false, 0x80000000, 0)).toEqual({ quotient: 0xffffffff, remainder: 0x80000000 });
+  });
+
+  it('부호 있는 3000 / 0은 몫 -1 나머지 3000이다', () => {
+    expect(raw(true, 3000, 0)).toEqual({ quotient: 0xffffffff, remainder: 3000 });
+  });
+
+  it('부호 있는 -3000 / 0은 CPU가 쓴 u32 값에서도 몫 1 나머지 -3000이다', () => {
+    expect(raw(true, 0xfffff448, 0)).toEqual({ quotient: 1, remainder: 0xfffff448 });
+  });
+
+  it('부호 있는 0 / 0은 두 수를 모두 양수로 보고 몫 -1 나머지 0이다', () => {
+    expect(raw(true, 0, 0)).toEqual({ quotient: 0xffffffff, remainder: 0 });
+  });
+
+  it('부호 있는 0x80000000 / 0은 나뉘는 수가 음수라 몫 1 나머지 0x80000000이다', () => {
+    expect(raw(true, 0x80000000, 0)).toEqual({ quotient: 1, remainder: 0x80000000 });
+  });
+
+  it('JS 음수로 쓴 값도 u32로 저장하고 같은 결과를 낸다', () => {
+    expect(raw(true, -3000, 0)).toEqual({ quotient: 1, remainder: 0xfffff448 });
+  });
+});
