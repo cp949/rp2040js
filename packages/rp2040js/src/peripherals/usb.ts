@@ -10,14 +10,13 @@ import {
 import { InterruptRegisters } from './interrupt-registers.js';
 import { BasePeripheral } from './peripheral.js';
 import { RegisterTable } from './register-table.js';
+import { UsbDeviceEndpoint, UsbEndpointDpram, UsbEndpointHost } from './usb-device-endpoint.js';
 
 const ENDPOINT_COUNT = 16;
 const USB_HOST_INTERRUPT_ENDPOINTS = 15;
 
 // USB DPSRAM Registers - Device mode
-const EP1_IN_CONTROL = 0x8;
 const EP0_IN_BUFFER_CONTROL = 0x80;
-const EP0_OUT_BUFFER_CONTROL = 0x84;
 const EP15_OUT_BUFFER_CONTROL = 0xfc;
 
 // USB DPRAM Registers - Host mode
@@ -37,8 +36,6 @@ const HOST_EPX_BUF_CTRL = 0x80;
 const HOST_EPX_DATA = 0x180;
 
 // Endpoint Control bits
-const USB_CTRL_DOUBLE_BUF = 1 << 30;
-const USB_CTRL_INTERRUPT_PER_TRANSFER = 1 << 29;
 const EP_CTRL_HOST_INTERRUPT_INTERVAL_LSB = 16;
 
 // Buffer Control bits
@@ -46,9 +43,6 @@ const USB_BUF_CTRL_AVAILABLE = 1 << 10;
 const USB_BUF_CTRL_FULL = 1 << 15;
 const USB_BUF_CTRL_LEN_MASK = 0x3ff;
 const USB_BUF_CTRL_DATA1_PID = 1 << 13;
-// Buffer1
-const USB_BUF1_SHIFT = 16;
-const USB_BUF1_OFFSET = 64;
 
 // USB Peripheral Registers
 const ADDR_ENDP = 0x0;
@@ -226,6 +220,9 @@ export class RPUSBController extends BasePeripheral {
   private controlDataPid = 1; // DATA0/DATA1 toggle for control transfers
   private expectingStatusPhase = false; // True when expecting IN status for control OUT
 
+  // 장치 모드 엔드포인트. 인덱스는 번호 * 2 + (OUT이면 1)이다.
+  private readonly deviceEndpoints: UsbDeviceEndpoint[] = [];
+
   // Alarms
   private readonly endpointReadAlarms: USBEndpointAlarm[];
   private readonly endpointWriteAlarms: USBEndpointAlarm[];
@@ -288,6 +285,25 @@ export class RPUSBController extends BasePeripheral {
   constructor(rp2040: RP2040, name: string) {
     super(rp2040, name);
     const clock = rp2040.clock;
+    const dpram: UsbEndpointDpram = {
+      readUint32: (offset) => rp2040.usbDPRAMView.getUint32(offset, true),
+      writeUint32: (offset, value) => rp2040.usbDPRAMView.setUint32(offset, value, true),
+      slice: (offset, length) => rp2040.usbDPRAM.slice(offset, offset + length),
+      set: (data, offset) => rp2040.usbDPRAM.set(data, offset),
+    };
+    const endpointHost: UsbEndpointHost = {
+      startRead: (endpoint, length) => this.onEndpointRead?.(endpoint, length),
+      scheduleWrite: (endpoint, buffer) =>
+        this.endpointWriteAlarms[endpoint].schedule(buffer, this.writeDelayMicroseconds * 1000),
+      bufferDone: (endpoint, out) => this.indicateBufferReady(endpoint, out),
+      debug: (message) => this.debug(message),
+    };
+    for (let i = 0; i < ENDPOINT_COUNT; ++i) {
+      this.deviceEndpoints.push(
+        new UsbDeviceEndpoint(i, false, dpram, endpointHost),
+        new UsbDeviceEndpoint(i, true, dpram, endpointHost),
+      );
+    }
     this.endpointReadAlarms = [];
     this.endpointWriteAlarms = [];
     for (let i = 0; i < ENDPOINT_COUNT; ++i) {
@@ -296,7 +312,7 @@ export class RPUSBController extends BasePeripheral {
           clock.createAlarm(() => {
             const buffer = this.endpointReadAlarms[i].buffers.shift();
             if (buffer) {
-              this.finishRead(i, buffer);
+              this.deviceEndpoints[i * 2 + 1].readDone(buffer);
             }
           }),
         ),
@@ -474,97 +490,19 @@ export class RPUSBController extends BasePeripheral {
     }
   }
 
-  private readEndpointControlReg(endpoint: number, out: boolean) {
-    const controlRegOffset = EP1_IN_CONTROL + 8 * (endpoint - 1) + (out ? 4 : 0);
-    return this.rp2040.usbDPRAMView.getUint32(controlRegOffset, true);
-  }
-
-  private getEndpointBufferOffset(endpoint: number, out: boolean) {
-    if (endpoint === 0) {
-      return 0x100;
-    }
-    return this.readEndpointControlReg(endpoint, out) & 0xffc0;
-  }
-
   DPRAMUpdated(offset: number, value: number) {
     // Skip device-mode buffer control handling in host mode
     if (this.hostMode) {
       return;
     }
-    if (
-      value & USB_BUF_CTRL_AVAILABLE &&
-      offset >= EP0_IN_BUFFER_CONTROL &&
-      offset <= EP15_OUT_BUFFER_CONTROL
-    ) {
-      const endpoint = (offset - EP0_IN_BUFFER_CONTROL) >> 3;
-      const bufferOut = offset & 4 ? true : false;
-      let doubleBuffer = false;
-      let interrupt = true;
-      if (endpoint != 0) {
-        const control = this.readEndpointControlReg(endpoint, bufferOut);
-        doubleBuffer = !!(control & USB_CTRL_DOUBLE_BUF);
-        interrupt = !!(control & USB_CTRL_INTERRUPT_PER_TRANSFER);
-      }
-
-      if (doubleBuffer && (value >> USB_BUF1_SHIFT) & USB_BUF_CTRL_AVAILABLE) {
-        const bufferLength = (value >> USB_BUF1_SHIFT) & USB_BUF_CTRL_LEN_MASK;
-        const bufferOffset = this.getEndpointBufferOffset(endpoint, bufferOut) + USB_BUF1_OFFSET;
-        this.debug(
-          `Start USB transfer, endPoint=${endpoint}, direction=${
-            bufferOut ? 'out' : 'in'
-          } buffer=${bufferOffset.toString(16)} length=${bufferLength}`,
-        );
-        value &= ~(USB_BUF_CTRL_AVAILABLE << USB_BUF1_SHIFT);
-        this.rp2040.usbDPRAMView.setUint32(offset, value, true);
-        if (bufferOut) {
-          this.onEndpointRead?.(endpoint, bufferLength);
-        } else {
-          value &= ~(USB_BUF_CTRL_FULL << USB_BUF1_SHIFT);
-          this.rp2040.usbDPRAMView.setUint32(offset, value, true);
-          const buffer = this.rp2040.usbDPRAM.slice(bufferOffset, bufferOffset + bufferLength);
-          this.indicateBufferReady(endpoint, false);
-          this.endpointWriteAlarms[endpoint].schedule(buffer, this.writeDelayMicroseconds * 1000);
-        }
-      }
-
-      const bufferLength = value & USB_BUF_CTRL_LEN_MASK;
-      const bufferOffset = this.getEndpointBufferOffset(endpoint, bufferOut);
-      this.debug(
-        `Start USB transfer, endPoint=${endpoint}, direction=${
-          bufferOut ? 'out' : 'in'
-        } buffer=${bufferOffset.toString(16)} length=${bufferLength}`,
-      );
-      value &= ~USB_BUF_CTRL_AVAILABLE;
-      this.rp2040.usbDPRAMView.setUint32(offset, value, true);
-      if (bufferOut) {
-        this.onEndpointRead?.(endpoint, bufferLength);
-      } else {
-        value &= ~USB_BUF_CTRL_FULL;
-        this.rp2040.usbDPRAMView.setUint32(offset, value, true);
-        const buffer = this.rp2040.usbDPRAM.slice(bufferOffset, bufferOffset + bufferLength);
-        if (interrupt || !doubleBuffer) {
-          this.indicateBufferReady(endpoint, false);
-        }
-        this.endpointWriteAlarms[endpoint].schedule(buffer, this.writeDelayMicroseconds * 1000);
-      }
+    if (offset >= EP0_IN_BUFFER_CONTROL && offset <= EP15_OUT_BUFFER_CONTROL) {
+      const index = (offset - EP0_IN_BUFFER_CONTROL) >> 2;
+      this.deviceEndpoints[index]?.bufferControlWritten(value);
     }
   }
 
   endpointReadDone(endpoint: number, buffer: Uint8Array, delay = this.readDelayMicroseconds) {
     this.endpointReadAlarms[endpoint].schedule(buffer, delay * 1000);
-  }
-
-  private finishRead(endpoint: number, buffer: Uint8Array) {
-    const bufferOffset = this.getEndpointBufferOffset(endpoint, true);
-    const bufControlReg = EP0_OUT_BUFFER_CONTROL + endpoint * 8;
-    let bufControl = this.rp2040.usbDPRAMView.getUint32(bufControlReg, true);
-    const requestedLength = bufControl & USB_BUF_CTRL_LEN_MASK;
-    const newLength = Math.min(buffer.length, requestedLength);
-    bufControl |= USB_BUF_CTRL_FULL;
-    bufControl = (bufControl & ~USB_BUF_CTRL_LEN_MASK) | (newLength & USB_BUF_CTRL_LEN_MASK);
-    this.rp2040.usbDPRAMView.setUint32(bufControlReg, bufControl, true);
-    this.rp2040.usbDPRAM.set(buffer.subarray(0, newLength), bufferOffset);
-    this.indicateBufferReady(endpoint, true);
   }
 
   resetDevice() {
