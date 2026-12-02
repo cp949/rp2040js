@@ -301,6 +301,7 @@ export class RPUSBController extends BasePeripheral {
       scheduleWrite: (endpoint, buffer) =>
         this.endpointWriteAlarms[endpoint].schedule(buffer, this.writeDelayMicroseconds * 1000),
       bufferDone: (endpoint, out, buffer) => this.indicateBufferReady(endpoint, out, buffer),
+      sieControl: () => this.sieCtrl,
       debug: (message) => this.debug(message),
     };
     for (let i = 0; i < ENDPOINT_COUNT; ++i) {

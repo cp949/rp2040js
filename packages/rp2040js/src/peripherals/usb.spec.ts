@@ -356,6 +356,40 @@ describe('RPUSBController: 장치 모드 엔드포인트 버퍼', () => {
     expect(dev.rp2040.readUint32(BUFF_CPU_SHOULD_HANDLE)).toBe(0);
   });
 
+  it('엔드포인트 제어에 인터럽트 비트가 없으면 전송이 끝나도 BUFF_STATUS를 올리지 않는다', () => {
+    const dev = device();
+    dev.dpramWrite(endpointControl(1, false), EP_CTRL_ENABLE | EP_CTRL_TYPE_BULK | BASE);
+    dev.dpramWrite(bufferControl(1, false), BUF_AVAILABLE | BUF_FULL | 1);
+    dev.clock.advance(10);
+    expect(dev.written).toHaveLength(1);
+    expect(dev.buffStatus()).toBe(0);
+  });
+
+  it('이중 버퍼에서 INTERRUPT_PER_DOUBLE_BUFF는 두 번째 버퍼가 끝났을 때만 BUFF_STATUS를 올린다', () => {
+    const dev = device();
+    const EP_DOUBLE = 1 << 30;
+    const EP_INT_PER_DOUBLE = 1 << 28;
+    dev.dpramWrite(
+      endpointControl(1, true),
+      EP_CTRL_ENABLE | EP_DOUBLE | EP_INT_PER_DOUBLE | EP_CTRL_TYPE_BULK | BASE,
+    );
+    dev.dpramWrite(bufferControl(1, true), ((BUF_AVAILABLE | 8) << 16) | BUF_AVAILABLE | 8);
+    dev.rp2040.usbCtrl.endpointReadDone(1, new Uint8Array([1]));
+    dev.clock.advance(10);
+    expect(dev.buffStatus()).toBe(0);
+    dev.rp2040.usbCtrl.endpointReadDone(1, new Uint8Array([2]));
+    dev.clock.advance(10);
+    expect(dev.buffStatus()).toBe(1 << 3); // EP1_OUT
+    expect(dev.rp2040.readUint32(BUFF_CPU_SHOULD_HANDLE) & (1 << 3)).toBe(1 << 3); // buf1
+  });
+
+  it('EP0은 SIE_CTRL.EP0_INT_1BUF가 꺼져 있으면 BUFF_STATUS를 올리지 않는다', () => {
+    const dev = device();
+    dev.rp2040.writeUint32(SIE_CTRL, 0);
+    dev.dpramWrite(bufferControl(0, false), BUF_AVAILABLE | BUF_FULL | 1);
+    expect(dev.buffStatus()).toBe(0);
+  });
+
   it('AVAILABLE 없이 쓴 버퍼 제어 값은 전송을 시작하지 않는다', () => {
     const dev = device();
     configure(dev, 1, false);

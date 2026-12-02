@@ -3,7 +3,10 @@
 // 레지스터·DPRAM 창·알람은 RPUSBController가 갖고, 이 모듈은 DPRAM 접근기(UsbEndpointDpram)와
 // 호스트 쪽 동작(UsbEndpointHost)만 주입받는다.
 
+// 비트 위치는 엔드포인트 제어 레지스터(표 416)와 EP0용 SIE_CTRL(표 424)이 같다.
 const USB_CTRL_DOUBLE_BUF = 1 << 30;
+const USB_CTRL_INTERRUPT_PER_BUFFER = 1 << 29;
+const USB_CTRL_INTERRUPT_PER_DOUBLE_BUFFER = 1 << 28;
 
 const USB_BUF_CTRL_AVAILABLE = 1 << 10;
 const USB_BUF_CTRL_FULL = 1 << 15;
@@ -37,6 +40,8 @@ export interface UsbEndpointHost {
   scheduleWrite(endpoint: number, buffer: Uint8Array): void;
   /** 끝난 버퍼 `buffer`(0 또는 1)를 CPU가 처리하도록 BUFF_STATUS와 BUFF_CPU_SHOULD_HANDLE에 반영한다. */
   bufferDone(endpoint: number, out: boolean, buffer: number): void;
+  /** SIE_CTRL 값. EP0은 엔드포인트 제어 레지스터가 없어 여기서 버퍼 구성과 인터럽트 빈도를 받는다. */
+  sieControl(): number;
   debug(message: string): void;
 }
 
@@ -94,12 +99,31 @@ export class UsbDeviceEndpoint {
     }
   }
 
+  /** 버퍼 구성과 인터럽트 빈도를 정하는 제어 값 */
+  private get control() {
+    return this.endpoint === 0 ? this.host.sieControl() : this.dpram.readUint32(this.controlOffset);
+  }
+
   /** 이중 버퍼 엔드포인트인지 */
   private get doubleBuffered() {
-    if (this.endpoint === 0) {
-      return false;
+    return !!(this.control & USB_CTRL_DOUBLE_BUF);
+  }
+
+  /**
+   * 끝난 버퍼 `buffer`가 BUFF_STATUS를 올려야 하는지(표 416·424).
+   * 버퍼마다 인터럽트가 켜져 있으면 항상 올린다. 2버퍼마다 인터럽트는 이중 버퍼에서만 유효하고 두 번째 버퍼가 끝났을 때 올린다.
+   * 둘 다 꺼져 있으면 올리지 않는다.
+   */
+  private raisesStatus(buffer: number) {
+    const control = this.control;
+    if (control & USB_CTRL_INTERRUPT_PER_BUFFER) {
+      return true;
     }
-    return !!(this.dpram.readUint32(this.controlOffset) & USB_CTRL_DOUBLE_BUF);
+    return (
+      !!(control & USB_CTRL_INTERRUPT_PER_DOUBLE_BUFFER) &&
+      !!(control & USB_CTRL_DOUBLE_BUF) &&
+      buffer === 1
+    );
   }
 
   /**
@@ -196,6 +220,9 @@ export class UsbDeviceEndpoint {
    * CPU가 BUFF_STATUS 비트를 지운 뒤 나머지를 다시 알린다(§4.1.2.8.2 상태 단계, 380쪽).
    */
   private markDone(buffer: number) {
+    if (!this.raisesStatus(buffer)) {
+      return;
+    }
     const wasIdle = this.unhandled.length === 0;
     if (this.unhandled.length >= (this.doubleBuffered ? 2 : 1)) {
       this.unhandled.shift();

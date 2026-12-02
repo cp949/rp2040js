@@ -14,12 +14,13 @@ const RESET_SEL = 1 << 12;
 
 // 엔드포인트 제어 레지스터 비트(표 416)
 const EP_DOUBLE_BUFFERED = 1 << 30;
+const EP_INT_PER_BUFFER = 1 << 29;
+const EP_INT_PER_DOUBLE_BUFFER = 1 << 28;
 
 const ENDPOINT = 1;
 const BUFFER_BASE = 0x180;
-// EP1 IN의 엔드포인트 제어 레지스터와 버퍼 제어 레지스터 위치
+// EP1 IN의 엔드포인트 제어 레지스터 위치
 const IN_CONTROL = 0x08;
-const IN_BUFFER_CONTROL = 0x88;
 
 type HostEvent =
   | { type: 'write'; data: number[] }
@@ -27,7 +28,17 @@ type HostEvent =
   | { type: 'done'; out: boolean; buffer: number };
 
 /** DPRAM 4KB와 호스트 동작 기록을 갖춘 시험용 환경 */
-function setup(options: { doubleBuffered?: boolean; out?: boolean } = {}) {
+function setup(
+  options: {
+    doubleBuffered?: boolean;
+    out?: boolean;
+    /** 엔드포인트 제어 레지스터의 인터럽트 빈도 비트. 기본은 버퍼마다 */
+    interrupt?: 'buffer' | 'double' | 'both' | 'none';
+    /** 0이면 EP0이다. EP0의 제어 비트는 SIE_CTRL에서 온다. */
+    endpoint?: number;
+    sieControl?: number;
+  } = {},
+) {
   const bytes = new Uint8Array(4096);
   const view = new DataView(bytes.buffer);
   const dpram: UsbEndpointDpram = {
@@ -41,21 +52,32 @@ function setup(options: { doubleBuffered?: boolean; out?: boolean } = {}) {
     startRead: (_endpoint, length) => events.push({ type: 'read', length }),
     scheduleWrite: (_endpoint, buffer) => events.push({ type: 'write', data: [...buffer] }),
     bufferDone: (_endpoint, out, buffer) => events.push({ type: 'done', out, buffer }),
+    sieControl: () => options.sieControl ?? 0,
     debug: () => {},
   };
   const out = options.out ?? false;
+  const number = options.endpoint ?? ENDPOINT;
   const controlOffset = IN_CONTROL + (out ? 4 : 0);
-  const bufferControlOffset = IN_BUFFER_CONTROL + (out ? 4 : 0);
-  view.setUint32(
-    controlOffset,
-    (options.doubleBuffered ? EP_DOUBLE_BUFFERED : 0) | BUFFER_BASE,
-    true,
-  );
-  const endpoint = new UsbDeviceEndpoint(ENDPOINT, out, dpram, host);
+  const bufferControlOffset = 0x80 + number * 8 + (out ? 4 : 0);
+  const base = number === 0 ? 0x100 : BUFFER_BASE;
+  const interrupt = options.interrupt ?? 'buffer';
+  if (number !== 0) {
+    view.setUint32(
+      controlOffset,
+      ((options.doubleBuffered ? EP_DOUBLE_BUFFERED : 0) |
+        (interrupt === 'buffer' || interrupt === 'both' ? EP_INT_PER_BUFFER : 0) |
+        (interrupt === 'double' || interrupt === 'both' ? EP_INT_PER_DOUBLE_BUFFER : 0) |
+        base) >>>
+        0,
+      true,
+    );
+  }
+  const endpoint = new UsbDeviceEndpoint(number, out, dpram, host);
   return {
     endpoint,
     events,
     bytes,
+    base,
     /** 버퍼 제어 레지스터에 값을 쓰고 모듈에 알린다. 버스가 DPRAM 쓰기 뒤에 하는 일과 같다. */
     writeBufferControl(value: number) {
       view.setUint32(bufferControlOffset, value >>> 0, true);
@@ -64,7 +86,7 @@ function setup(options: { doubleBuffered?: boolean; out?: boolean } = {}) {
     bufferControl: () => view.getUint32(bufferControlOffset, true),
     /** buf0·buf1 데이터 영역에 바이트를 채운다. */
     fill(half: 0 | 1, data: number[]) {
-      bytes.set(data, BUFFER_BASE + half * 64);
+      bytes.set(data, base + half * 64);
     },
   };
 }
@@ -397,5 +419,87 @@ describe('UsbDeviceEndpoint: 끝난 버퍼 통지', () => {
     env.endpoint.reset();
     env.endpoint.statusCleared();
     expect(doneBuffers(env.events)).toEqual([0]);
+  });
+});
+
+describe('UsbDeviceEndpoint: 인터럽트 빈도', () => {
+  const doneBuffers = (events: HostEvent[]) =>
+    events
+      .filter((event) => event.type === 'done')
+      .map((event) => (event as { buffer: number }).buffer);
+  const both = (AVAILABLE1 | FULL1 | (1 << 16) | AVAILABLE0 | FULL0 | 1) >>> 0;
+
+  it('엔드포인트 제어에 인터럽트 비트가 없으면 BUFF_STATUS를 올리지 않는다', () => {
+    const env = setup({ interrupt: 'none' });
+    env.writeBufferControl(AVAILABLE0 | FULL0 | 1);
+    expect(env.events.some((event) => event.type === 'write')).toBe(true);
+    expect(doneBuffers(env.events)).toEqual([]);
+  });
+
+  it('이중 버퍼에서 2버퍼마다 인터럽트면 두 번째 버퍼가 끝났을 때만 올린다', () => {
+    const env = setup({ doubleBuffered: true, interrupt: 'double' });
+    env.writeBufferControl(AVAILABLE0 | FULL0 | 1);
+    expect(doneBuffers(env.events)).toEqual([]);
+    env.writeBufferControl((AVAILABLE1 | FULL1 | (1 << 16)) >>> 0);
+    expect(doneBuffers(env.events)).toEqual([1]);
+  });
+
+  it('단일 버퍼에서는 2버퍼마다 인터럽트 비트가 효과가 없다', () => {
+    const env = setup({ interrupt: 'double' });
+    env.writeBufferControl(AVAILABLE0 | FULL0 | 1);
+    expect(doneBuffers(env.events)).toEqual([]);
+  });
+
+  it('버퍼마다 인터럽트와 2버퍼마다 인터럽트가 함께 켜져 있으면 버퍼마다 올린다', () => {
+    const env = setup({ doubleBuffered: true, interrupt: 'both' });
+    env.writeBufferControl(both);
+    env.endpoint.statusCleared();
+    expect(doneBuffers(env.events)).toEqual([0, 1]);
+  });
+
+  it('OUT도 같은 빈도 규칙을 따른다', () => {
+    const env = setup({ out: true, doubleBuffered: true, interrupt: 'double' });
+    env.writeBufferControl((AVAILABLE1 | (4 << 16) | AVAILABLE0 | 4) >>> 0);
+    env.endpoint.readDone(new Uint8Array([1]));
+    expect(doneBuffers(env.events)).toEqual([]);
+    env.endpoint.readDone(new Uint8Array([2]));
+    expect(doneBuffers(env.events)).toEqual([1]);
+  });
+
+  describe('EP0은 SIE_CTRL을 따른다', () => {
+    const EP0_DOUBLE_BUF = 1 << 30;
+    const EP0_INT_1BUF = 1 << 29;
+    const EP0_INT_2BUF = 1 << 28;
+
+    it('EP0_INT_1BUF가 켜져 있으면 버퍼마다 올린다', () => {
+      const env = setup({ endpoint: 0, sieControl: EP0_INT_1BUF });
+      env.writeBufferControl(AVAILABLE0 | FULL0 | 1);
+      expect(doneBuffers(env.events)).toEqual([0]);
+    });
+
+    it('EP0_INT_1BUF도 EP0_INT_2BUF도 꺼져 있으면 올리지 않는다', () => {
+      const env = setup({ endpoint: 0, sieControl: 0 });
+      env.writeBufferControl(AVAILABLE0 | FULL0 | 1);
+      expect(doneBuffers(env.events)).toEqual([]);
+    });
+
+    it('EP0_DOUBLE_BUF이면 buf1을 0x140에서 쓰고 EP0_INT_2BUF는 두 번째에 올린다', () => {
+      const env = setup({
+        endpoint: 0,
+        sieControl: EP0_DOUBLE_BUF | EP0_INT_2BUF,
+      });
+      env.fill(0, [0xa0]);
+      env.fill(1, [0xb0]);
+      env.writeBufferControl(both);
+      expect(writes(env.events)).toEqual([[0xa0], [0xb0]]);
+      expect(env.base).toBe(0x100);
+      expect(doneBuffers(env.events)).toEqual([1]);
+    });
+
+    it('EP0_DOUBLE_BUF이 꺼져 있으면 단일 버퍼다', () => {
+      const env = setup({ endpoint: 0, sieControl: EP0_INT_1BUF });
+      env.writeBufferControl(both);
+      expect(writes(env.events)).toHaveLength(1);
+    });
   });
 });
