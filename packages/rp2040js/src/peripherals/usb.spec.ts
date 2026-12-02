@@ -8,6 +8,7 @@ const USBCTRL_REGS = 0x50110000;
 const MAIN_CTRL = USBCTRL_REGS + 0x40;
 const SIE_STATUS = USBCTRL_REGS + 0x50;
 const BUFF_STATUS = USBCTRL_REGS + 0x58;
+const BUFF_CPU_SHOULD_HANDLE = USBCTRL_REGS + 0x5c;
 const INTR = USBCTRL_REGS + 0x8c;
 const INTE = USBCTRL_REGS + 0x90;
 const INTF = USBCTRL_REGS + 0x94;
@@ -321,6 +322,38 @@ describe('RPUSBController: 장치 모드 엔드포인트 버퍼', () => {
     dev.clock.advance(10);
     expect(dev.written).toHaveLength(4);
     expect(dev.dpramRead(bufferControl(1, false)) & RESET_SEL).toBe(0);
+  });
+
+  it('이중 버퍼 IN이 둘 다 끝나면 BUFF_STATUS를 지울 때마다 BUFF_CPU_SHOULD_HANDLE이 다음 버퍼를 가리킨다', () => {
+    const dev = device();
+    const EP_DOUBLE = 1 << 30;
+    const EP1_IN_BIT = 1 << 2;
+    dev.dpramWrite(
+      endpointControl(1, false),
+      EP_CTRL_ENABLE | EP_DOUBLE | EP_CTRL_INTERRUPT_PER_BUFFER | EP_CTRL_TYPE_BULK | BASE,
+    );
+    dev.dpramWrite(
+      bufferControl(1, false),
+      (((BUF_AVAILABLE | BUF_FULL | 1) << 16) | BUF_AVAILABLE | BUF_FULL | 1) >>> 0,
+    );
+    expect(dev.buffStatus()).toBe(EP1_IN_BIT);
+    expect(dev.rp2040.readUint32(BUFF_CPU_SHOULD_HANDLE) & EP1_IN_BIT).toBe(0); // buf0
+
+    dev.rp2040.writeUint32(BUFF_STATUS, EP1_IN_BIT);
+    expect(dev.buffStatus()).toBe(EP1_IN_BIT); // 남은 buf1 때문에 다시 켜진다
+    expect(dev.rp2040.readUint32(BUFF_CPU_SHOULD_HANDLE) & EP1_IN_BIT).toBe(EP1_IN_BIT); // buf1
+
+    dev.rp2040.writeUint32(BUFF_STATUS, EP1_IN_BIT);
+    expect(dev.buffStatus()).toBe(0);
+  });
+
+  it('단일 버퍼에서는 BUFF_STATUS를 지우면 다시 켜지지 않는다', () => {
+    const dev = device();
+    configure(dev, 1, false);
+    dev.dpramWrite(bufferControl(1, false), BUF_AVAILABLE | BUF_FULL | 1);
+    dev.rp2040.writeUint32(BUFF_STATUS, 1 << 2);
+    expect(dev.buffStatus()).toBe(0);
+    expect(dev.rp2040.readUint32(BUFF_CPU_SHOULD_HANDLE)).toBe(0);
   });
 
   it('AVAILABLE 없이 쓴 버퍼 제어 값은 전송을 시작하지 않는다', () => {

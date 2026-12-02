@@ -178,6 +178,7 @@ export class RPUSBController extends BasePeripheral {
   private mainCtrl = 0;
   private sieStatus = 0;
   private buffStatus = 0;
+  private buffCpuShouldHandle = 0;
 
   // Host mode registers
   private sieCtrl = 0;
@@ -265,6 +266,7 @@ export class RPUSBController extends BasePeripheral {
     this.mainCtrl = 0;
     this.sieStatus = 0;
     this.buffStatus = 0;
+    this.buffCpuShouldHandle = 0;
     this.sieCtrl = 0;
     this.sofFrameNumber = 0;
     this.devAddrCtrl = 0;
@@ -298,7 +300,7 @@ export class RPUSBController extends BasePeripheral {
       startRead: (endpoint, length) => this.onEndpointRead?.(endpoint, length),
       scheduleWrite: (endpoint, buffer) =>
         this.endpointWriteAlarms[endpoint].schedule(buffer, this.writeDelayMicroseconds * 1000),
-      bufferDone: (endpoint, out) => this.indicateBufferReady(endpoint, out),
+      bufferDone: (endpoint, out, buffer) => this.indicateBufferReady(endpoint, out, buffer),
       debug: (message) => this.debug(message),
     };
     for (let i = 0; i < ENDPOINT_COUNT; ++i) {
@@ -379,7 +381,7 @@ export class RPUSBController extends BasePeripheral {
       case BUFF_STATUS:
         return this.buffStatus;
       case BUFF_CPU_SHOULD_HANDLE:
-        return 0;
+        return this.buffCpuShouldHandle >>> 0;
       case EP_ABORT:
         return this.epAbort;
       case EP_ABORT_DONE:
@@ -439,10 +441,20 @@ export class RPUSBController extends BasePeripheral {
       case INT_EP_CTRL:
         this.intEpCtrl = value & INT_EP_CTRL_WRITE_BITS;
         break;
-      case BUFF_STATUS:
+      case BUFF_STATUS: {
+        const cleared = this.buffStatus & this.rawWriteValue;
         this.buffStatus &= ~this.rawWriteValue;
+        // 처리하지 않은 버퍼가 남은 엔드포인트는 비트를 다시 켠다.
+        if (!this.hostMode) {
+          for (let bit = 0; bit < this.deviceEndpoints.length; bit++) {
+            if (cleared & (1 << bit)) {
+              this.deviceEndpoints[bit].statusCleared();
+            }
+          }
+        }
         this.buffStatusUpdated();
         break;
+      }
       case EP_ABORT:
         this.epAbort = value;
         // Immediately mark as done
@@ -518,8 +530,11 @@ export class RPUSBController extends BasePeripheral {
     this.sieStatusUpdated();
   }
 
-  private indicateBufferReady(endpoint: number, out: boolean) {
-    this.buffStatus |= 1 << (endpoint * 2 + (out ? 1 : 0));
+  private indicateBufferReady(endpoint: number, out: boolean, buffer = 0) {
+    const bit = 1 << (endpoint * 2 + (out ? 1 : 0));
+    this.buffStatus |= bit;
+    // 끝난 버퍼가 buf1이면 1, buf0이면 0(표 428)
+    this.buffCpuShouldHandle = (this.buffCpuShouldHandle & ~bit) | (buffer ? bit : 0);
     this.buffStatusUpdated();
   }
 

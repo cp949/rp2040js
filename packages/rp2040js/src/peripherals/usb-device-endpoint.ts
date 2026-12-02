@@ -35,8 +35,8 @@ export interface UsbEndpointHost {
   startRead(endpoint: number, length: number): void;
   /** IN 버퍼를 호스트에 전달하도록 예약한다. */
   scheduleWrite(endpoint: number, buffer: Uint8Array): void;
-  /** 버퍼 하나가 끝났다. BUFF_STATUS에 반영한다. */
-  bufferDone(endpoint: number, out: boolean): void;
+  /** 끝난 버퍼 `buffer`(0 또는 1)를 CPU가 처리하도록 BUFF_STATUS와 BUFF_CPU_SHOULD_HANDLE에 반영한다. */
+  bufferDone(endpoint: number, out: boolean, buffer: number): void;
   debug(message: string): void;
 }
 
@@ -45,6 +45,8 @@ export class UsbDeviceEndpoint {
   private select = 0;
   /** 호스트에 OUT 데이터를 청해 놓고 답을 기다리는 중인지 */
   private readPending = false;
+  /** CPU가 아직 처리하지 않은 끝난 버퍼 번호. 앞이 먼저 끝난 버퍼다. */
+  private unhandled: number[] = [];
 
   constructor(
     readonly endpoint: number,
@@ -122,8 +124,8 @@ export class UsbDeviceEndpoint {
       const kept = word & ~(0xffff << shift);
       this.dpram.writeUint32(offset, (kept | (sent << shift)) >>> 0);
       const buffer = this.dpram.slice(bufferOffset, length);
-      this.host.bufferDone(this.endpoint, false);
       this.host.scheduleWrite(this.endpoint, buffer);
+      this.markDone(this.select);
       if (doubleBuffered) {
         this.select ^= 1;
       }
@@ -174,6 +176,7 @@ export class UsbDeviceEndpoint {
       return;
     }
     const length = Math.min(buffer.length, half & USB_BUF_CTRL_LEN_MASK);
+    const finished = this.select;
     const bufferOffset = this.bufferOffset + this.select * USB_BUF1_OFFSET;
     this.dpram.set(buffer.subarray(0, length), bufferOffset);
     this.writeSelectedHalf(
@@ -182,15 +185,43 @@ export class UsbDeviceEndpoint {
     if (this.doubleBuffered) {
       this.select ^= 1;
     }
-    this.host.bufferDone(this.endpoint, true);
+    this.markDone(finished);
     // 이중 버퍼에서 다른 절반이 이미 준비돼 있으면 이어서 청한다.
     this.armRead();
   }
 
-  /** 컨트롤러 리셋으로 진행 중이던 전송을 버린다. */
+  /**
+   * 끝난 버퍼 `buffer`를 CPU가 처리하도록 알린다.
+   * 이중 버퍼에서 CPU가 처리하기 전에 두 버퍼가 모두 끝나면 먼저 끝난 버퍼부터 알리고,
+   * CPU가 BUFF_STATUS 비트를 지운 뒤 나머지를 다시 알린다(§4.1.2.8.2 상태 단계, 380쪽).
+   */
+  private markDone(buffer: number) {
+    const wasIdle = this.unhandled.length === 0;
+    if (this.unhandled.length >= (this.doubleBuffered ? 2 : 1)) {
+      this.unhandled.shift();
+    }
+    this.unhandled.push(buffer);
+    if (wasIdle) {
+      this.host.bufferDone(this.endpoint, this.out, buffer);
+    }
+  }
+
+  /** CPU가 이 엔드포인트의 BUFF_STATUS 비트를 지웠다. 처리하지 않은 버퍼가 남았으면 다시 알린다. */
+  statusCleared() {
+    if (this.unhandled.length === 0) {
+      return;
+    }
+    this.unhandled.shift();
+    if (this.unhandled.length > 0) {
+      this.host.bufferDone(this.endpoint, this.out, this.unhandled[0]);
+    }
+  }
+
+  /** 컨트롤러 리셋으로 진행 중이던 전송과 처리 대기 중인 버퍼를 버린다. */
   reset() {
     this.select = 0;
     this.readPending = false;
+    this.unhandled = [];
   }
 
   private logStart(bufferOffset: number, length: number) {

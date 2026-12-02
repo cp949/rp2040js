@@ -24,7 +24,7 @@ const IN_BUFFER_CONTROL = 0x88;
 type HostEvent =
   | { type: 'write'; data: number[] }
   | { type: 'read'; length: number }
-  | { type: 'done'; out: boolean };
+  | { type: 'done'; out: boolean; buffer: number };
 
 /** DPRAM 4KB와 호스트 동작 기록을 갖춘 시험용 환경 */
 function setup(options: { doubleBuffered?: boolean; out?: boolean } = {}) {
@@ -40,7 +40,7 @@ function setup(options: { doubleBuffered?: boolean; out?: boolean } = {}) {
   const host: UsbEndpointHost = {
     startRead: (_endpoint, length) => events.push({ type: 'read', length }),
     scheduleWrite: (_endpoint, buffer) => events.push({ type: 'write', data: [...buffer] }),
-    bufferDone: (_endpoint, out) => events.push({ type: 'done', out }),
+    bufferDone: (_endpoint, out, buffer) => events.push({ type: 'done', out, buffer }),
     debug: () => {},
   };
   const out = options.out ?? false;
@@ -200,7 +200,7 @@ describe('UsbDeviceEndpoint: OUT 전송', () => {
       env.endpoint.readDone(new Uint8Array([1, 2, 3]));
       expect(dataAt(0, 3)).toEqual([1, 2, 3]);
       expect(env.bufferControl()).toBe(FULL0 | 3);
-      expect(env.events.at(-1)).toEqual({ type: 'done', out: true });
+      expect(env.events.at(-1)).toEqual({ type: 'done', out: true, buffer: 0 });
     });
 
     it('길이는 받은 길이와 요청 길이 중 작은 값이다', () => {
@@ -337,5 +337,65 @@ describe('UsbDeviceEndpoint: RESET_SEL(buffer select 초기화)', () => {
     env.endpoint.reset();
     env.writeBufferControl(AVAILABLE0 | FULL0 | 1);
     expect(writes(env.events)).toHaveLength(2);
+  });
+});
+
+describe('UsbDeviceEndpoint: 끝난 버퍼 통지', () => {
+  const doneBuffers = (events: HostEvent[]) =>
+    events
+      .filter((event) => event.type === 'done')
+      .map((event) => (event as { buffer: number }).buffer);
+
+  it('IN 단일 버퍼는 buf0이 끝났다고 알린다', () => {
+    const env = setup();
+    env.writeBufferControl(AVAILABLE0 | FULL0 | 1);
+    expect(doneBuffers(env.events)).toEqual([0]);
+  });
+
+  it('IN 이중 버퍼는 두 버퍼가 모두 끝나도 CPU가 처리하기 전에는 첫 버퍼만 알린다', () => {
+    const env = setup({ doubleBuffered: true });
+    env.writeBufferControl((AVAILABLE1 | FULL1 | (1 << 16) | AVAILABLE0 | FULL0 | 1) >>> 0);
+    expect(doneBuffers(env.events)).toEqual([0]);
+  });
+
+  it('CPU가 처리하면 남은 버퍼를 다시 알린다', () => {
+    const env = setup({ doubleBuffered: true });
+    env.writeBufferControl((AVAILABLE1 | FULL1 | (1 << 16) | AVAILABLE0 | FULL0 | 1) >>> 0);
+    env.endpoint.statusCleared();
+    expect(doneBuffers(env.events)).toEqual([0, 1]);
+    env.endpoint.statusCleared();
+    expect(doneBuffers(env.events)).toEqual([0, 1]);
+  });
+
+  it('끝난 버퍼가 없을 때 처리해도 알리지 않는다', () => {
+    const env = setup({ doubleBuffered: true });
+    env.endpoint.statusCleared();
+    expect(env.events).toEqual([]);
+  });
+
+  it('OUT 이중 버퍼는 buf0, buf1 순으로 알린다', () => {
+    const env = setup({ out: true, doubleBuffered: true });
+    env.writeBufferControl((AVAILABLE1 | (4 << 16) | AVAILABLE0 | 4) >>> 0);
+    env.endpoint.readDone(new Uint8Array([1]));
+    env.endpoint.readDone(new Uint8Array([2]));
+    expect(doneBuffers(env.events)).toEqual([0]);
+    env.endpoint.statusCleared();
+    expect(doneBuffers(env.events)).toEqual([0, 1]);
+  });
+
+  it('단일 버퍼는 처리 전에 여러 번 끝나도 한 번 처리하면 더 알리지 않는다', () => {
+    const env = setup();
+    env.writeBufferControl(AVAILABLE0 | FULL0 | 1);
+    env.writeBufferControl(AVAILABLE0 | FULL0 | 1);
+    env.endpoint.statusCleared();
+    expect(doneBuffers(env.events)).toEqual([0]);
+  });
+
+  it('리셋하면 처리 대기 중인 버퍼를 버린다', () => {
+    const env = setup({ doubleBuffered: true });
+    env.writeBufferControl((AVAILABLE1 | FULL1 | (1 << 16) | AVAILABLE0 | FULL0 | 1) >>> 0);
+    env.endpoint.reset();
+    env.endpoint.statusCleared();
+    expect(doneBuffers(env.events)).toEqual([0]);
   });
 });
