@@ -91,14 +91,21 @@ export class HardwareDivider {
       const flipSign = signed && s32(this.dividend) < 0;
       this.quotient = flipSign ? u32(-0xffffffff) : 0xffffffff;
       this.remainder = this.dividend;
+    } else if (signed) {
+      // 몫은 0 쪽으로 버리고 나머지는 나뉘는 수의 부호를 따른다(표 46).
+      // 0x80000000 ÷ -1처럼 몫이 넘치면 u32로 감겨 0x80000000이 된다.
+      const dividend = s32(this.dividend);
+      const divisor = s32(this.divisor);
+      const magnitude = Math.abs(dividend);
+      const divisorMagnitude = Math.abs(divisor);
+      const remainder = magnitude % divisorMagnitude;
+      const quotient = (magnitude - remainder) / divisorMagnitude;
+      this.quotient = u32(dividend < 0 !== divisor < 0 ? -quotient : quotient);
+      this.remainder = u32(dividend < 0 ? -remainder : remainder);
     } else {
-      if (signed) {
-        this.quotient = (this.dividend | 0) / (this.divisor | 0);
-        this.remainder = (this.dividend | 0) % (this.divisor | 0);
-      } else {
-        this.quotient = (this.dividend >>> 0) / (this.divisor >>> 0);
-        this.remainder = (this.dividend >>> 0) % (this.divisor >>> 0);
-      }
+      const remainder = this.dividend % this.divisor;
+      this.quotient = (this.dividend - remainder) / this.divisor;
+      this.remainder = remainder;
     }
     this.csr = 0b11;
     this.consumeCycles(DIVIDE_CYCLES);

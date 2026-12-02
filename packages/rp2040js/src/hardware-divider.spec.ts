@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { HardwareDivider } from './hardware-divider.js';
+import { u32 } from './utils/bit.js';
 
 // SIO 나눗셈기 블록 안의 상대 오프셋(§2.3.1.12)
 const UDIVIDEND = 0x00;
@@ -27,11 +28,11 @@ function read(divider: HardwareDivider, offset: number) {
   return value;
 }
 
-/** 나뉘는 수와 나누는 수를 순서대로 쓰고 몫과 나머지를 부호 없는 값으로 읽는다. */
+/** 나뉘는 수와 나누는 수를 순서대로 쓰고 몫과 나머지를 레지스터 값 그대로 읽는다. */
 function divide(divider: HardwareDivider, signed: boolean, dividend: number, divisor: number) {
   divider.write(signed ? SDIVIDEND : UDIVIDEND, dividend >>> 0);
   divider.write(signed ? SDIVISOR : UDIVISOR, divisor >>> 0);
-  return { remainder: read(divider, REMAINDER) >>> 0, quotient: read(divider, QUOTIENT) >>> 0 };
+  return { remainder: read(divider, REMAINDER), quotient: read(divider, QUOTIENT) };
 }
 
 describe('HardwareDivider 연산(§2.3.1.5)', () => {
@@ -45,14 +46,14 @@ describe('HardwareDivider 연산(§2.3.1.5)', () => {
     const { divider } = createDivider();
     const { quotient, remainder } = divide(divider, true, 123456, -321);
 
-    expect([quotient | 0, remainder | 0]).toEqual([-384, 192]);
+    expect({ quotient, remainder }).toEqual({ quotient: u32(-384), remainder: 192 });
   });
 
   it('부호 있는 -3000 / 2는 몫 -1500 나머지 0이다', () => {
     const { divider } = createDivider();
     const { quotient, remainder } = divide(divider, true, -3000, 2);
 
-    expect([quotient | 0, remainder | 0]).toEqual([-1500, 0]);
+    expect({ quotient, remainder }).toEqual({ quotient: u32(-1500), remainder: 0 });
   });
 
   it('부호 있는 0x80000000 / 2는 몫 0xc0000000이다', () => {
@@ -169,5 +170,62 @@ describe('HardwareDivider 0으로 나누기', () => {
 
   it('JS 음수로 쓴 값도 u32로 저장하고 같은 결과를 낸다', () => {
     expect(raw(true, -3000, 0)).toEqual({ quotient: 1, remainder: 0xfffff448 });
+  });
+});
+
+describe('HardwareDivider 정수 몫', () => {
+  it('부호 없는 7 / 2는 몫 3 나머지 1이다', () => {
+    const { divider } = createDivider();
+
+    expect(divide(divider, false, 7, 2)).toEqual({ quotient: 3, remainder: 1 });
+  });
+
+  it('부호 없는 0xffffffff / 2는 몫 0x7fffffff 나머지 1이다', () => {
+    const { divider } = createDivider();
+
+    expect(divide(divider, false, 0xffffffff, 2)).toEqual({ quotient: 0x7fffffff, remainder: 1 });
+  });
+
+  it('부호 없는 123456 / 321은 몫 384(소수 아님) 나머지 192다', () => {
+    const { divider } = createDivider();
+
+    expect(divide(divider, false, 123456, 321)).toEqual({ quotient: 384, remainder: 192 });
+  });
+
+  it('부호 있는 나눗셈의 몫은 0 쪽으로 버리고 나머지는 나뉘는 수의 부호를 따른다', () => {
+    const { divider } = createDivider();
+
+    expect(divide(divider, true, 7, 2)).toEqual({ quotient: 3, remainder: 1 });
+    expect(divide(divider, true, -7, 2)).toEqual({ quotient: u32(-3), remainder: u32(-1) });
+    expect(divide(divider, true, 7, -2)).toEqual({ quotient: u32(-3), remainder: 1 });
+    expect(divide(divider, true, -7, -2)).toEqual({ quotient: 3, remainder: u32(-1) });
+  });
+
+  it('부호 있는 -1 / 2는 몫 0 나머지 -1이다', () => {
+    const { divider } = createDivider();
+
+    expect(divide(divider, true, -1, 2)).toEqual({ quotient: 0, remainder: u32(-1) });
+  });
+
+  it('부호 있는 0x80000000 / -1은 몫이 넘쳐 0x80000000으로 감기고 나머지는 0이다', () => {
+    const { divider } = createDivider();
+
+    expect(divide(divider, true, 0x80000000, -1)).toEqual({ quotient: 0x80000000, remainder: 0 });
+  });
+
+  it('부호 있는 0x80000000 / 1과 0x80000000 / 0x80000000을 계산한다', () => {
+    const { divider } = createDivider();
+
+    expect(divide(divider, true, 0x80000000, 1)).toEqual({ quotient: 0x80000000, remainder: 0 });
+    expect(divide(divider, true, 0x80000000, 0x80000000)).toEqual({ quotient: 1, remainder: 0 });
+  });
+
+  it('부호 있는 0x7fffffff / -0x80000000은 몫 0 나머지 0x7fffffff다', () => {
+    const { divider } = createDivider();
+
+    expect(divide(divider, true, 0x7fffffff, 0x80000000)).toEqual({
+      quotient: 0,
+      remainder: 0x7fffffff,
+    });
   });
 });
