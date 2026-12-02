@@ -430,7 +430,7 @@ describe('Interpolator ACCUM_ADD', () => {
   });
 });
 
-// §2.3.1.8(쪽 35): blend의 PEEK0·POP0는 결과 31:24비트가 0이므로 FORCE_MSB를 넣지 않는다
+// §2.3.1.8(쪽 35): blend의 PEEK0·POP0는 결과 31:24비트가 0이다. FORCE_MSB를 넣지 않는다.
 describe('Interpolator blend lane0 FORCE_MSB', () => {
   function blendWithForceMSB() {
     const interp0 = new Interpolator(0);

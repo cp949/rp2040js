@@ -1,7 +1,7 @@
 import { s32, u32 } from './utils/bit.js';
 
 /**
- * 보간기 하나의 레지스터 오프셋. SIO 안에서 INTERP0은 0x80, INTERP1은 0xc0부터 시작하므로
+ * 보간기 하나의 레지스터 오프셋. SIO 안에서 INTERP0은 0x80, INTERP1은 0xc0부터 시작한다.
  * 이 값은 블록 시작에서 잰 상대 오프셋이다(§2.3.1.12).
  */
 export const INTERP_BLOCK_SIZE = 0x40;
@@ -285,7 +285,7 @@ export class Interpolator {
     const ctrl0 = new InterpolatorConfig(this.ctrl0);
     const ctrl1 = new InterpolatorConfig(this.ctrl1);
 
-    // FORCE_MSB는 내부 32비트 경로에 영향이 없으므로 FORCE_MSB 없는 lane 결과를 되돌린다
+    // FORCE_MSB는 내부 32비트 경로에 영향이 없다. FORCE_MSB 없는 lane 결과를 되돌린다.
     this.accum0 = ctrl0.crossResult ? this.lane1 : this.lane0;
     this.accum1 = ctrl1.crossResult ? this.lane0 : this.lane1;
 

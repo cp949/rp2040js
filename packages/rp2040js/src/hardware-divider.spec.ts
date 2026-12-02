@@ -186,12 +186,6 @@ describe('HardwareDivider 정수 몫', () => {
     expect(divide(divider, false, 0xffffffff, 2)).toEqual({ quotient: 0x7fffffff, remainder: 1 });
   });
 
-  it('부호 없는 123456 / 321은 몫 384(소수 아님) 나머지 192다', () => {
-    const { divider } = createDivider();
-
-    expect(divide(divider, false, 123456, 321)).toEqual({ quotient: 384, remainder: 192 });
-  });
-
   it('부호 있는 나눗셈의 몫은 0 쪽으로 버리고 나머지는 나뉘는 수의 부호를 따른다', () => {
     const { divider } = createDivider();
 

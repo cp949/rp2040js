@@ -1,10 +1,5 @@
 import { s32, u32 } from './utils/bit.js';
 
-/**
- * SIO 나눗셈기 하나(§2.3.1.5). 코어마다 하나씩 있다.
- * 레지스터는 `read`·`write`의 블록 상대 오프셋으로만 접근한다.
- */
-
 /** SIO 안에서 나눗셈기 블록은 0x60부터 0x78(`DIV_CSR`)까지다(§2.3.1.12). */
 export const DIVIDER_BLOCK_SIZE = 0x1c;
 const UDIVIDEND = 0x00;
@@ -18,6 +13,10 @@ const CSR = 0x18;
 /** 계산 하나가 끝날 때까지 걸리는 사이클 수(§2.3.1.5). */
 const DIVIDE_CYCLES = 8;
 
+/**
+ * SIO 나눗셈기 하나(§2.3.1.5). 코어마다 하나씩 있다.
+ * 레지스터는 `read`·`write`의 블록 상대 오프셋으로만 접근한다.
+ */
 export class HardwareDivider {
   private dividend = 0;
   private divisor = 0;
@@ -84,10 +83,14 @@ export class HardwareDivider {
 
   private divide(signed: boolean) {
     if (this.divisor == 0) {
-      // 데이터시트에 규칙 없음, 기존 실물 테스트값과 맞는 모델이다(§2.3.1.5는 0 나누기를 적지 않는다).
+      // 0 나누기는 표 45의 부호 규칙(두 수의 부호가 다르면 몫이 음수)을 따르지 않는다.
+      // 이 규칙은 기존 실물 테스트값(3000 ÷ 0 = -1, -3000 ÷ 0 = 1)과 맞지 않는다.
+      // §2.3.1.5는 0 나누기 결과를 적지 않아, 실물 테스트값에 맞는 모델을 쓴다.
       // 크기로 부호 없는 나눗셈을 하면 몫이 0xffffffff이고 나머지는 나뉘는 수다.
-      // 부호 있는 나눗셈은 두 수의 부호가 다르면 몫의 부호를 뒤집는다. 0은 양수로 보므로
-      // 나뉘는 수가 음수일 때만 뒤집힌다. CPU가 쓴 값은 u32로 저장되어 있어 s32로 해석해 정한다.
+      // 부호 있는 나눗셈은 나뉘는 수가 음수일 때만 몫의 부호를 뒤집는다.
+      // 나누는 수 0은 양수로 본다.
+      // 부호 있는 0 ÷ 0 = -1은 실물 근거가 없는 모델 값이다.
+      // CPU가 쓴 값은 u32로 저장되어 있다. 부호는 나뉘는 수를 s32로 해석해 정한다.
       const flipSign = signed && s32(this.dividend) < 0;
       this.quotient = flipSign ? u32(-0xffffffff) : 0xffffffff;
       this.remainder = this.dividend;
