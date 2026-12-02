@@ -171,3 +171,119 @@ describe('RPUSBController: USB_MUXING', () => {
     expect(rp2040.readUint32(SIE_STATUS) & SIE_STATUS_CONNECTED).toBe(0);
   });
 });
+
+// 장치 모드의 엔드포인트 버퍼 동작(§4.1.2.7, §4.1.2.8). DPRAM에 쓴 버퍼 제어 레지스터가 전송을 시작한다.
+describe('RPUSBController: 장치 모드 엔드포인트 버퍼', () => {
+  const DPRAM = 0x50100000;
+  const SIE_CTRL = USBCTRL_REGS + 0x4c;
+  const SIE_CTRL_EP0_INT_1BUF = 1 << 29;
+
+  const EP_CTRL_ENABLE = 1 << 31;
+  const EP_CTRL_INTERRUPT_PER_BUFFER = 1 << 29;
+  const EP_CTRL_TYPE_BULK = 2 << 26;
+  const BUF_AVAILABLE = 1 << 10;
+  const BUF_FULL = 1 << 15;
+
+  // 엔드포인트 n의 제어 레지스터 DPRAM 오프셋: IN은 0x08 + 8(n-1), OUT은 거기에 4를 더한다.
+  const endpointControl = (endpoint: number, out: boolean) =>
+    0x08 + 8 * (endpoint - 1) + (out ? 4 : 0);
+  const bufferControl = (endpoint: number, out: boolean) => 0x80 + 8 * endpoint + (out ? 4 : 0);
+  const BASE = 0x180;
+
+  function device() {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    const written: { endpoint: number; data: number[] }[] = [];
+    const readRequests: { endpoint: number; length: number }[] = [];
+    rp2040.usbCtrl.onEndpointWrite = (endpoint, buffer) =>
+      written.push({ endpoint, data: [...buffer] });
+    rp2040.usbCtrl.onEndpointRead = (endpoint, length) => readRequests.push({ endpoint, length });
+    rp2040.writeUint32(SIE_CTRL, SIE_CTRL_EP0_INT_1BUF);
+    return {
+      rp2040,
+      clock,
+      written,
+      readRequests,
+      dpramRead: (offset: number) => rp2040.readUint32(DPRAM + offset),
+      dpramWrite: (offset: number, value: number) => rp2040.writeUint32(DPRAM + offset, value),
+      buffStatus: () => rp2040.readUint32(BUFF_STATUS),
+    };
+  }
+
+  function configure(dev: ReturnType<typeof device>, endpoint: number, out: boolean, base = BASE) {
+    dev.dpramWrite(
+      endpointControl(endpoint, out),
+      EP_CTRL_ENABLE | EP_CTRL_INTERRUPT_PER_BUFFER | EP_CTRL_TYPE_BULK | base,
+    );
+  }
+
+  it('단일 버퍼 IN은 AVAILABLE·FULL 쓰기로 데이터를 호스트에 보내고 두 비트를 지운다', () => {
+    const dev = device();
+    configure(dev, 1, false);
+    dev.dpramWrite(BASE, 0x00030201); // 데이터 3바이트
+    dev.dpramWrite(bufferControl(1, false), BUF_AVAILABLE | BUF_FULL | 3);
+
+    dev.clock.advance(10);
+
+    expect(dev.written).toEqual([{ endpoint: 1, data: [1, 2, 3] }]);
+    expect(dev.dpramRead(bufferControl(1, false)) & (BUF_AVAILABLE | BUF_FULL)).toBe(0);
+    expect(dev.buffStatus()).toBe(1 << 2); // EP1_IN
+  });
+
+  it('단일 버퍼 OUT은 요청 길이를 알리고 호스트 데이터를 버퍼에 채운 뒤 FULL을 켠다', () => {
+    const dev = device();
+    configure(dev, 1, true);
+    dev.dpramWrite(bufferControl(1, true), BUF_AVAILABLE | 8);
+
+    expect(dev.readRequests).toEqual([{ endpoint: 1, length: 8 }]);
+    expect(dev.dpramRead(bufferControl(1, true)) & BUF_AVAILABLE).toBe(0);
+
+    dev.rp2040.usbCtrl.endpointReadDone(1, new Uint8Array([9, 8, 7, 6, 5]));
+    dev.clock.advance(10);
+
+    const control = dev.dpramRead(bufferControl(1, true));
+    expect(control & BUF_FULL).toBe(BUF_FULL);
+    expect(control & 0x3ff).toBe(5);
+    expect(dev.dpramRead(BASE)).toBe(0x06070809);
+    expect(dev.dpramRead(BASE + 4) & 0xff).toBe(5);
+    expect(dev.buffStatus()).toBe(1 << 3); // EP1_OUT
+  });
+
+  it('OUT 길이는 받은 길이와 요청 길이 중 작은 값이다', () => {
+    const dev = device();
+    configure(dev, 1, true);
+    dev.dpramWrite(bufferControl(1, true), BUF_AVAILABLE | 2);
+
+    dev.rp2040.usbCtrl.endpointReadDone(1, new Uint8Array([1, 2, 3, 4]));
+    dev.clock.advance(10);
+
+    expect(dev.dpramRead(bufferControl(1, true)) & 0x3ff).toBe(2);
+  });
+
+  it('EP0 IN은 0x100의 버퍼를 보내고 EP0 OUT은 0x100에 채운다', () => {
+    const dev = device();
+    dev.dpramWrite(0x100, 0x00000a0b);
+    dev.dpramWrite(bufferControl(0, false), BUF_AVAILABLE | BUF_FULL | 2);
+    dev.clock.advance(10);
+    expect(dev.written).toEqual([{ endpoint: 0, data: [0x0b, 0x0a] }]);
+    expect(dev.buffStatus()).toBe(1 << 0); // EP0_IN
+
+    dev.rp2040.writeUint32(BUFF_STATUS, 1 << 0);
+    dev.dpramWrite(bufferControl(0, true), BUF_AVAILABLE | 64);
+    dev.rp2040.usbCtrl.endpointReadDone(0, new Uint8Array([0x55]));
+    dev.clock.advance(10);
+    expect(dev.dpramRead(0x100) & 0xff).toBe(0x55);
+    expect(dev.buffStatus()).toBe(1 << 1); // EP0_OUT
+  });
+
+  it('AVAILABLE 없이 쓴 버퍼 제어 값은 전송을 시작하지 않는다', () => {
+    const dev = device();
+    configure(dev, 1, false);
+    dev.dpramWrite(bufferControl(1, false), BUF_FULL | 3);
+
+    dev.clock.advance(10);
+
+    expect(dev.written).toEqual([]);
+    expect(dev.buffStatus()).toBe(0);
+  });
+});
