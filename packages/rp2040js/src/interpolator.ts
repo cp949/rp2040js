@@ -149,7 +149,9 @@ export class Interpolator {
   }
 
   /** 블록 상대 오프셋의 레지스터에 쓴다. 쓸 수 없는 오프셋(POP·PEEK)이면 `false`를 돌려준다. */
-  write(offset: number, value: number): boolean {
+  write(offset: number, input: number): boolean {
+    // 버스가 넘기는 값은 부호가 섞일 수 있어 레지스터 폭인 부호 없는 32비트로 맞춘다
+    const value = u32(input);
     switch (offset) {
       case ACCUM0:
         this.accum0 = value;
@@ -173,10 +175,10 @@ export class Interpolator {
         this.ctrl1 = value;
         break;
       case ACCUM0_ADD:
-        this.accum0 += value;
+        this.accum0 = u32(this.accum0 + value);
         break;
       case ACCUM1_ADD:
-        this.accum1 += value;
+        this.accum1 = u32(this.accum1 + value);
         break;
       case BASE_1AND0:
         this.setBase01(value);

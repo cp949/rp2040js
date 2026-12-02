@@ -372,3 +372,48 @@ describe('Interpolator lane1 FORCE_MSB', () => {
     expect(read(interp0, PEEK_LANE1)).toBe(0x10000064);
   });
 });
+
+// 표 61·62: ACCUMx_ADD에 쓴 값은 ACCUMx에 더해지고, 읽으면 lane의 raw shift·mask 값이다
+describe('Interpolator ACCUM_ADD', () => {
+  it('ACCUM0_ADD 쓰기가 32비트로 감긴다', () => {
+    const interp0 = new Interpolator(0);
+    interp0.write(ACCUM0, 0xffffffff);
+
+    interp0.write(ACCUM0_ADD, 1);
+
+    expect(read(interp0, ACCUM0)).toBe(0);
+  });
+
+  it('ACCUM1_ADD 쓰기가 32비트로 감긴다', () => {
+    const interp1 = new Interpolator(1);
+    interp1.write(ACCUM1, 5);
+
+    interp1.write(ACCUM1_ADD, 0xffffffff);
+
+    expect(read(interp1, ACCUM1)).toBe(4);
+  });
+
+  it('감긴 누산기에서 lane의 raw 값을 읽는다', () => {
+    const interp0 = new Interpolator(0);
+    interp0.write(CTRL_LANE0, ctrl());
+    interp0.write(BASE0, 0x1000); // 더해지면 안 된다
+    interp0.write(ACCUM0, 0xfffffff0);
+
+    interp0.write(ACCUM0_ADD, 0x20);
+
+    expect(read(interp0, ACCUM0_ADD)).toBe(0x10);
+  });
+
+  it('JS 음수로 쓴 값도 부호 없는 32비트로 저장한다', () => {
+    const interp0 = new Interpolator(0);
+
+    interp0.write(ACCUM0, -1);
+    interp0.write(BASE0, -1000);
+    interp0.write(ACCUM1, -2);
+    interp0.write(ACCUM1_ADD, -1);
+
+    expect(read(interp0, ACCUM0)).toBe(0xffffffff);
+    expect(read(interp0, BASE0)).toBe(0xfffffc18);
+    expect(read(interp0, ACCUM1)).toBe(0xfffffffd);
+  });
+});
