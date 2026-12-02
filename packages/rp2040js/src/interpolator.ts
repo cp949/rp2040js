@@ -1,5 +1,27 @@
 import { s32, u32 } from './utils/bit.js';
 
+/**
+ * 보간기 하나의 레지스터 오프셋. SIO 안에서 INTERP0은 0x80, INTERP1은 0xc0부터 시작하므로
+ * 이 값은 블록 시작에서 잰 상대 오프셋이다(§2.3.1.12).
+ */
+export const INTERP_BLOCK_SIZE = 0x40;
+const ACCUM0 = 0x00;
+const ACCUM1 = 0x04;
+const BASE0 = 0x08;
+const BASE1 = 0x0c;
+const BASE2 = 0x10;
+const POP_LANE0 = 0x14;
+const POP_LANE1 = 0x18;
+const POP_FULL = 0x1c;
+const PEEK_LANE0 = 0x20;
+const PEEK_LANE1 = 0x24;
+const PEEK_FULL = 0x28;
+const CTRL_LANE0 = 0x2c;
+const CTRL_LANE1 = 0x30;
+const ACCUM0_ADD = 0x34;
+const ACCUM1_ADD = 0x38;
+const BASE_1AND0 = 0x3c;
+
 export class InterpolatorConfig {
   shift = 0;
   maskLSB = 0;
@@ -50,25 +72,119 @@ export class InterpolatorConfig {
   }
 }
 
+/**
+ * SIO 보간기 하나(§2.3.1.6~2.3.1.9). 코어마다 INTERP0·INTERP1 두 개가 있다.
+ * 레지스터는 `read`·`write`의 블록 상대 오프셋으로만 접근한다.
+ */
 export class Interpolator {
-  accum0 = 0;
-  accum1 = 0;
-  base0 = 0;
-  base1 = 0;
-  base2 = 0;
-  ctrl0 = 0;
-  ctrl1 = 0;
-  result0 = 0;
-  result1 = 0;
-  result2 = 0;
-  smresult0 = 0;
-  smresult1 = 0;
+  private accum0 = 0;
+  private accum1 = 0;
+  private base0 = 0;
+  private base1 = 0;
+  private base2 = 0;
+  private ctrl0 = 0;
+  private ctrl1 = 0;
+  private result0 = 0;
+  private result1 = 0;
+  private result2 = 0;
+  private smresult0 = 0;
+  private smresult1 = 0;
 
+  /** `index`는 INTERP 번호다. BLEND는 0번, CLAMP는 1번에만 있다. */
   constructor(private readonly index: number) {
     this.update();
   }
 
-  update() {
+  /**
+   * 블록 상대 오프셋의 레지스터를 읽는다. POP은 읽으면서 누산기를 갱신한다.
+   * 읽을 수 없는 오프셋(`BASE_1AND0`은 쓰기 전용)이면 `undefined`를 돌려준다.
+   */
+  read(offset: number): number | undefined {
+    switch (offset) {
+      case ACCUM0:
+        return this.accum0;
+      case ACCUM1:
+        return this.accum1;
+      case BASE0:
+        return this.base0;
+      case BASE1:
+        return this.base1;
+      case BASE2:
+        return this.base2;
+      case CTRL_LANE0:
+        return this.ctrl0;
+      case CTRL_LANE1:
+        return this.ctrl1;
+      case PEEK_LANE0:
+        return this.result0;
+      case PEEK_LANE1:
+        return this.result1;
+      case PEEK_FULL:
+        return this.result2;
+      case POP_LANE0: {
+        const value = this.result0;
+        this.writeback();
+        return value;
+      }
+      case POP_LANE1: {
+        const value = this.result1;
+        this.writeback();
+        return value;
+      }
+      case POP_FULL: {
+        const value = this.result2;
+        this.writeback();
+        return value;
+      }
+      case ACCUM0_ADD:
+        return this.smresult0;
+      case ACCUM1_ADD:
+        return this.smresult1;
+    }
+    return undefined;
+  }
+
+  /** 블록 상대 오프셋의 레지스터에 쓴다. 쓸 수 없는 오프셋(POP·PEEK)이면 `false`를 돌려준다. */
+  write(offset: number, value: number): boolean {
+    switch (offset) {
+      case ACCUM0:
+        this.accum0 = value;
+        break;
+      case ACCUM1:
+        this.accum1 = value;
+        break;
+      case BASE0:
+        this.base0 = value;
+        break;
+      case BASE1:
+        this.base1 = value;
+        break;
+      case BASE2:
+        this.base2 = value;
+        break;
+      case CTRL_LANE0:
+        this.ctrl0 = value;
+        break;
+      case CTRL_LANE1:
+        this.ctrl1 = value;
+        break;
+      case ACCUM0_ADD:
+        this.accum0 += value;
+        break;
+      case ACCUM1_ADD:
+        this.accum1 += value;
+        break;
+      case BASE_1AND0:
+        this.setBase01(value);
+        return true;
+      default:
+        return false;
+    }
+    this.update();
+    return true;
+  }
+
+  private update() {
     const N = this.index;
     const ctrl0 = new InterpolatorConfig(this.ctrl0);
     const ctrl1 = new InterpolatorConfig(this.ctrl1);
@@ -148,7 +264,7 @@ export class Interpolator {
     this.ctrl1 = ctrl1.toUint32();
   }
 
-  writeback() {
+  private writeback() {
     const ctrl0 = new InterpolatorConfig(this.ctrl0);
     const ctrl1 = new InterpolatorConfig(this.ctrl1);
 
@@ -158,7 +274,7 @@ export class Interpolator {
     this.update();
   }
 
-  setBase01(value: number) {
+  private setBase01(value: number) {
     const N = this.index;
     const ctrl0 = new InterpolatorConfig(this.ctrl0);
     const ctrl1 = new InterpolatorConfig(this.ctrl1);

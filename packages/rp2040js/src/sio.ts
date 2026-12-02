@@ -1,5 +1,6 @@
 import { FUNCTION_SIO } from './gpio-output-sources.js';
-import { Interpolator } from './interpolator.js';
+import { HardwareDivider, DIVIDER_BLOCK_SIZE } from './hardware-divider.js';
+import { Interpolator, INTERP_BLOCK_SIZE } from './interpolator.js';
 import { IRQ } from './irq.js';
 import { RP2040 } from './rp2040.js';
 import { FIFO } from './utils/fifo.js';
@@ -43,69 +44,35 @@ const FIFO_ST_ROE = 1 << 3;
 // IRQ 15·16은 FIFO_ST의 VLD | WOF | ROE다
 const FIFO_IRQ_BITS = FIFO_ST_VLD | FIFO_ST_WOF | FIFO_ST_ROE;
 
-//HARDWARE DIVIDER
-const DIV_UDIVIDEND = 0x060; //  Divider unsigned dividend
-const DIV_UDIVISOR = 0x064; //  Divider unsigned divisor
-const DIV_SDIVIDEND = 0x068; //  Divider signed dividend
-const DIV_SDIVISOR = 0x06c; //  Divider signed divisor
-const DIV_QUOTIENT = 0x070; //  Divider result quotient
-const DIV_REMAINDER = 0x074; //Divider result remainder
-const DIV_CSR = 0x078;
+// 나눗셈기(0x60~0x78)와 보간기 둘(INTERP0 0x80~0xbc, INTERP1 0xc0~0xfc)은 각자의 모듈이
+// 블록 상대 오프셋으로 처리한다(§2.3.1.12).
+const DIVIDER_START = 0x060;
+const INTERP0_START = 0x080;
+const INTERP1_START = INTERP0_START + INTERP_BLOCK_SIZE;
 
-//INTERPOLATOR
-const INTERP0_ACCUM0 = 0x080; // Read/write access to accumulator 0
-const INTERP0_ACCUM1 = 0x084; // Read/write access to accumulator 1
-const INTERP0_BASE0 = 0x088; // Read/write access to BASE0 register
-const INTERP0_BASE1 = 0x08c; // Read/write access to BASE1 register
-const INTERP0_BASE2 = 0x090; // Read/write access to BASE2 register
-const INTERP0_POP_LANE0 = 0x094; // Read LANE0 result, and simultaneously write lane results to both accumulators (POP)
-const INTERP0_POP_LANE1 = 0x098; // Read LANE1 result, and simultaneously write lane results to both accumulators (POP)
-const INTERP0_POP_FULL = 0x09c; // Read FULL result, and simultaneously write lane results to both accumulators (POP)
-const INTERP0_PEEK_LANE0 = 0x0a0; // Read LANE0 result, without altering any internal state (PEEK)
-const INTERP0_PEEK_LANE1 = 0x0a4; // Read LANE1 result, without altering any internal state (PEEK)
-const INTERP0_PEEK_FULL = 0x0a8; // Read FULL result, without altering any internal state (PEEK)
-const INTERP0_CTRL_LANE0 = 0x0ac; // Control register for lane 0
-const INTERP0_CTRL_LANE1 = 0x0b0; // Control register for lane 1
-const INTERP0_ACCUM0_ADD = 0x0b4; // Values written here are atomically added to ACCUM0
-const INTERP0_ACCUM1_ADD = 0x0b8; // Values written here are atomically added to ACCUM1
-const INTERP0_BASE_1AND0 = 0x0bc; // On write, the lower 16 bits go to BASE0, upper bits to BASE1 simultaneously
-const INTERP1_ACCUM0 = 0x0c0; // Read/write access to accumulator 0
-const INTERP1_ACCUM1 = 0x0c4; // Read/write access to accumulator 1
-const INTERP1_BASE0 = 0x0c8; // Read/write access to BASE0 register
-const INTERP1_BASE1 = 0x0cc; // Read/write access to BASE1 register
-const INTERP1_BASE2 = 0x0d0; // Read/write access to BASE2 register
-const INTERP1_POP_LANE0 = 0x0d4; // Read LANE0 result, and simultaneously write lane results to both accumulators (POP)
-const INTERP1_POP_LANE1 = 0x0d8; // Read LANE1 result, and simultaneously write lane results to both accumulators (POP)
-const INTERP1_POP_FULL = 0x0dc; // Read FULL result, and simultaneously write lane results to both accumulators (POP)
-const INTERP1_PEEK_LANE0 = 0x0e0; // Read LANE0 result, without altering any internal state (PEEK)
-const INTERP1_PEEK_LANE1 = 0x0e4; // Read LANE1 result, without altering any internal state (PEEK)
-const INTERP1_PEEK_FULL = 0x0e8; // Read FULL result, without altering any internal state (PEEK)
-const INTERP1_CTRL_LANE0 = 0x0ec; // Control register for lane 0
-const INTERP1_CTRL_LANE1 = 0x0f0; // Control register for lane 1
-const INTERP1_ACCUM0_ADD = 0x0f4; // Values written here are atomically added to ACCUM0
-const INTERP1_ACCUM1_ADD = 0x0f8; // Values written here are atomically added to ACCUM1
-const INTERP1_BASE_1AND0 = 0x0fc; // On write, the lower 16 bits go to BASE0, upper bits to BASE1 simultaneously
+/** `readBlock`·`writeBlock`이 오프셋이 두 모듈 범위 밖임을 알리는 표지. */
+const NOT_IN_BLOCK = Symbol('NOT_IN_BLOCK');
 
 //SPINLOCK
 const SPINLOCK_ST = 0x5c;
 const SPINLOCK0 = 0x100;
 const SPINLOCK31 = 0x17c;
 
-/** 코어마다 하나씩 있는 SIO 블록. 나눗셈기와 보간기 두 개다(§2.3.1). */
+/** 코어마다 하나씩 있는 SIO 블록. 나눗셈기 하나와 보간기 둘이다(§2.3.1). */
 class CoreLocalSIO {
-  divDividend = 0;
-  divDivisor = 0;
-  divQuotient = 0;
-  divRemainder = 0;
-  // 리셋값(표 47): READY=1, DIRTY=0
-  divCSR = 0b01;
-  interp0 = new Interpolator(0);
-  interp1 = new Interpolator(1);
+  readonly divider: HardwareDivider;
+  readonly interp0 = new Interpolator(0);
+  readonly interp1 = new Interpolator(1);
+
+  /** `consumeCycles`는 나눗셈기가 계산마다 이 코어에 더하는 사이클을 반영한다. */
+  constructor(consumeCycles: (cycles: number) => void) {
+    this.divider = new HardwareDivider(consumeCycles);
+  }
 }
 
 /**
  * SIO. GPIO와 spinlock은 두 코어가 공유한다. 나눗셈기와 보간기는 코어별이고,
- * `div*`·`interp*` 필드는 `rp2040.currentCore`의 것을 읽고 쓴다(§2.3.1).
+ * 오프셋 범위를 보고 `rp2040.currentCore`의 것에 넘긴다(§2.3.1).
  */
 export class RPSIO {
   gpioValue = 0;
@@ -113,7 +80,7 @@ export class RPSIO {
   qspiGpioValue = 0;
   qspiGpioOutputEnable = 0;
   spinLock = 0;
-  private coreLocal = [new CoreLocalSIO(), new CoreLocalSIO()];
+  private coreLocal = this.createCoreLocal();
   // 보낸 코어 번호로 고르는 FIFO. fifos[0]은 core0→core1이다.
   private readonly fifos = [new FIFO(FIFO_DEPTH), new FIFO(FIFO_DEPTH)];
   // 코어별 FIFO_ST.WOF·ROE
@@ -127,51 +94,14 @@ export class RPSIO {
     });
   }
 
-  private get local() {
-    return this.coreLocal[this.rp2040.currentCore.index];
+  private createCoreLocal() {
+    return [0, 1].map(
+      (index) => new CoreLocalSIO((cycles) => (this.rp2040.cores[index].cycles += cycles)),
+    );
   }
 
-  get divDividend() {
-    return this.local.divDividend;
-  }
-  set divDividend(value: number) {
-    this.local.divDividend = value;
-  }
-  get divDivisor() {
-    return this.local.divDivisor;
-  }
-  set divDivisor(value: number) {
-    this.local.divDivisor = value;
-  }
-  get divQuotient() {
-    return this.local.divQuotient;
-  }
-  set divQuotient(value: number) {
-    this.local.divQuotient = value;
-  }
-  get divRemainder() {
-    return this.local.divRemainder;
-  }
-  set divRemainder(value: number) {
-    this.local.divRemainder = value;
-  }
-  get divCSR() {
-    return this.local.divCSR;
-  }
-  set divCSR(value: number) {
-    this.local.divCSR = value;
-  }
-  get interp0() {
-    return this.local.interp0;
-  }
-  set interp0(value: Interpolator) {
-    this.local.interp0 = value;
-  }
-  get interp1() {
-    return this.local.interp1;
-  }
-  set interp1(value: Interpolator) {
-    this.local.interp1 = value;
+  private get local() {
+    return this.coreLocal[this.rp2040.currentCore.index];
   }
 
   /** GPIO 출력, spinlock, 두 코어의 나눗셈기와 interpolator를 리셋값으로 돌린다. */
@@ -181,7 +111,7 @@ export class RPSIO {
     this.qspiGpioValue = 0;
     this.qspiGpioOutputEnable = 0;
     this.spinLock = 0;
-    this.coreLocal = [new CoreLocalSIO(), new CoreLocalSIO()];
+    this.coreLocal = this.createCoreLocal();
     for (const index of [0, 1]) {
       this.fifos[index].reset();
       this.fifoWriteOverflow[index] = false;
@@ -230,21 +160,37 @@ export class RPSIO {
     this.updateFifoInterrupts();
   }
 
-  updateHardwareDivider(signed: boolean) {
-    if (this.divDivisor == 0) {
-      this.divQuotient = this.divDividend > 0 ? -1 : 1;
-      this.divRemainder = this.divDividend;
-    } else {
-      if (signed) {
-        this.divQuotient = (this.divDividend | 0) / (this.divDivisor | 0);
-        this.divRemainder = (this.divDividend | 0) % (this.divDivisor | 0);
-      } else {
-        this.divQuotient = (this.divDividend >>> 0) / (this.divDivisor >>> 0);
-        this.divRemainder = (this.divDividend >>> 0) % (this.divDivisor >>> 0);
-      }
+  /**
+   * 나눗셈기·보간기 범위의 읽기를 현재 코어의 모듈에 넘긴다.
+   * 범위 밖이면 `NOT_IN_BLOCK`, 범위 안의 없는 레지스터면 `undefined`를 돌려준다.
+   */
+  private readBlock(offset: number) {
+    const local = this.local;
+    if (offset >= DIVIDER_START && offset < DIVIDER_START + DIVIDER_BLOCK_SIZE) {
+      return local.divider.read(offset - DIVIDER_START);
     }
-    this.divCSR = 0b11;
-    this.rp2040.currentCore.cycles += 8;
+    if (offset >= INTERP0_START && offset < INTERP1_START) {
+      return local.interp0.read(offset - INTERP0_START);
+    }
+    if (offset >= INTERP1_START && offset < INTERP1_START + INTERP_BLOCK_SIZE) {
+      return local.interp1.read(offset - INTERP1_START);
+    }
+    return NOT_IN_BLOCK;
+  }
+
+  /** `readBlock`의 쓰기 쪽. 범위 안에서 쓴 레지스터가 없으면 `false`를 돌려준다. */
+  private writeBlock(offset: number, value: number) {
+    const local = this.local;
+    if (offset >= DIVIDER_START && offset < DIVIDER_START + DIVIDER_BLOCK_SIZE) {
+      return local.divider.write(offset - DIVIDER_START, value);
+    }
+    if (offset >= INTERP0_START && offset < INTERP1_START) {
+      return local.interp0.write(offset - INTERP0_START, value);
+    }
+    if (offset >= INTERP1_START && offset < INTERP1_START + INTERP_BLOCK_SIZE) {
+      return local.interp1.write(offset - INTERP1_START, value);
+    }
+    return NOT_IN_BLOCK;
   }
 
   readUint32(offset: number) {
@@ -256,6 +202,14 @@ export class RPSIO {
         this.spinLock |= bitIndexMask;
         return bitIndexMask;
       }
+    }
+    const blockValue = this.readBlock(offset);
+    if (blockValue !== NOT_IN_BLOCK) {
+      if (blockValue !== undefined) {
+        return blockValue;
+      }
+      this.rp2040.logger.warn(LOG_NAME, `Read from invalid SIO address: ${offset.toString(16)}`);
+      return 0xffffffff;
     }
     switch (offset) {
       case FIFO_ST:
@@ -300,99 +254,6 @@ export class RPSIO {
         return this.rp2040.currentCore.index;
       case SPINLOCK_ST:
         return this.spinLock;
-      case DIV_UDIVIDEND:
-        return this.divDividend;
-      case DIV_SDIVIDEND:
-        return this.divDividend;
-      case DIV_UDIVISOR:
-        return this.divDivisor;
-      case DIV_SDIVISOR:
-        return this.divDivisor;
-      case DIV_QUOTIENT:
-        this.divCSR &= ~0b10;
-        return this.divQuotient;
-      case DIV_REMAINDER:
-        return this.divRemainder;
-      case DIV_CSR:
-        return this.divCSR;
-      case INTERP0_ACCUM0:
-        return this.interp0.accum0;
-      case INTERP0_ACCUM1:
-        return this.interp0.accum1;
-      case INTERP0_BASE0:
-        return this.interp0.base0;
-      case INTERP0_BASE1:
-        return this.interp0.base1;
-      case INTERP0_BASE2:
-        return this.interp0.base2;
-      case INTERP0_CTRL_LANE0:
-        return this.interp0.ctrl0;
-      case INTERP0_CTRL_LANE1:
-        return this.interp0.ctrl1;
-      case INTERP0_PEEK_LANE0:
-        return this.interp0.result0;
-      case INTERP0_PEEK_LANE1:
-        return this.interp0.result1;
-      case INTERP0_PEEK_FULL:
-        return this.interp0.result2;
-      case INTERP0_POP_LANE0: {
-        const value = this.interp0.result0;
-        this.interp0.writeback();
-        return value;
-      }
-      case INTERP0_POP_LANE1: {
-        const value = this.interp0.result1;
-        this.interp0.writeback();
-        return value;
-      }
-      case INTERP0_POP_FULL: {
-        const value = this.interp0.result2;
-        this.interp0.writeback();
-        return value;
-      }
-      case INTERP0_ACCUM0_ADD:
-        return this.interp0.smresult0;
-      case INTERP0_ACCUM1_ADD:
-        return this.interp0.smresult1;
-      case INTERP1_ACCUM0:
-        return this.interp1.accum0;
-      case INTERP1_ACCUM1:
-        return this.interp1.accum1;
-      case INTERP1_BASE0:
-        return this.interp1.base0;
-      case INTERP1_BASE1:
-        return this.interp1.base1;
-      case INTERP1_BASE2:
-        return this.interp1.base2;
-      case INTERP1_CTRL_LANE0:
-        return this.interp1.ctrl0;
-      case INTERP1_CTRL_LANE1:
-        return this.interp1.ctrl1;
-      case INTERP1_PEEK_LANE0:
-        return this.interp1.result0;
-      case INTERP1_PEEK_LANE1:
-        return this.interp1.result1;
-      case INTERP1_PEEK_FULL:
-        return this.interp1.result2;
-      case INTERP1_POP_LANE0: {
-        const value = this.interp1.result0;
-        this.interp1.writeback();
-        return value;
-      }
-      case INTERP1_POP_LANE1: {
-        const value = this.interp1.result1;
-        this.interp1.writeback();
-        return value;
-      }
-      case INTERP1_POP_FULL: {
-        const value = this.interp1.result2;
-        this.interp1.writeback();
-        return value;
-      }
-      case INTERP1_ACCUM0_ADD:
-        return this.interp1.smresult0;
-      case INTERP1_ACCUM1_ADD:
-        return this.interp1.smresult1;
     }
     this.rp2040.logger.warn(LOG_NAME, `Read from invalid SIO address: ${offset.toString(16)}`);
     return 0xffffffff;
@@ -414,6 +275,16 @@ export class RPSIO {
       this.fifoWriteOverflow[index] = false;
       this.fifoReadUnderflow[index] = false;
       this.updateFifoInterrupts();
+      return;
+    }
+    const blockHandled = this.writeBlock(offset, value);
+    if (blockHandled !== NOT_IN_BLOCK) {
+      if (!blockHandled) {
+        this.rp2040.logger.warn(
+          LOG_NAME,
+          `Write to invalid SIO address: ${offset.toString(16)}, value=${value.toString(16)}`,
+        );
+      }
       return;
     }
     const prevGpioValue = this.gpioValue;
@@ -466,108 +337,6 @@ export class RPSIO {
         break;
       case GPIO_HI_OE_XOR:
         this.qspiGpioOutputEnable ^= value & GPIO_MASK;
-        break;
-      case DIV_UDIVIDEND:
-        this.divDividend = value;
-        this.updateHardwareDivider(false);
-        break;
-      case DIV_SDIVIDEND:
-        this.divDividend = value;
-        this.updateHardwareDivider(true);
-        break;
-      case DIV_UDIVISOR:
-        this.divDivisor = value;
-        this.updateHardwareDivider(false);
-        break;
-      case DIV_SDIVISOR:
-        this.divDivisor = value;
-        this.updateHardwareDivider(true);
-        break;
-      case DIV_QUOTIENT:
-        this.divQuotient = value;
-        this.divCSR = 0b11;
-        break;
-      case DIV_REMAINDER:
-        this.divRemainder = value;
-        this.divCSR = 0b11;
-        break;
-      case INTERP0_ACCUM0:
-        this.interp0.accum0 = value;
-        this.interp0.update();
-        break;
-      case INTERP0_ACCUM1:
-        this.interp0.accum1 = value;
-        this.interp0.update();
-        break;
-      case INTERP0_BASE0:
-        this.interp0.base0 = value;
-        this.interp0.update();
-        break;
-      case INTERP0_BASE1:
-        this.interp0.base1 = value;
-        this.interp0.update();
-        break;
-      case INTERP0_BASE2:
-        this.interp0.base2 = value;
-        this.interp0.update();
-        break;
-      case INTERP0_CTRL_LANE0:
-        this.interp0.ctrl0 = value;
-        this.interp0.update();
-        break;
-      case INTERP0_CTRL_LANE1:
-        this.interp0.ctrl1 = value;
-        this.interp0.update();
-        break;
-      case INTERP0_ACCUM0_ADD:
-        this.interp0.accum0 += value;
-        this.interp0.update();
-        break;
-      case INTERP0_ACCUM1_ADD:
-        this.interp0.accum1 += value;
-        this.interp0.update();
-        break;
-      case INTERP0_BASE_1AND0:
-        this.interp0.setBase01(value);
-        break;
-      case INTERP1_ACCUM0:
-        this.interp1.accum0 = value;
-        this.interp1.update();
-        break;
-      case INTERP1_ACCUM1:
-        this.interp1.accum1 = value;
-        this.interp1.update();
-        break;
-      case INTERP1_BASE0:
-        this.interp1.base0 = value;
-        this.interp1.update();
-        break;
-      case INTERP1_BASE1:
-        this.interp1.base1 = value;
-        this.interp1.update();
-        break;
-      case INTERP1_BASE2:
-        this.interp1.base2 = value;
-        this.interp1.update();
-        break;
-      case INTERP1_CTRL_LANE0:
-        this.interp1.ctrl0 = value;
-        this.interp1.update();
-        break;
-      case INTERP1_CTRL_LANE1:
-        this.interp1.ctrl1 = value;
-        this.interp1.update();
-        break;
-      case INTERP1_ACCUM0_ADD:
-        this.interp1.accum0 += value;
-        this.interp1.update();
-        break;
-      case INTERP1_ACCUM1_ADD:
-        this.interp1.accum1 += value;
-        this.interp1.update();
-        break;
-      case INTERP1_BASE_1AND0:
-        this.interp1.setBase01(value);
         break;
       default:
         this.rp2040.logger.warn(
