@@ -255,6 +255,9 @@ export class RPUSBController extends BasePeripheral {
       endpointAlarm.alarm.cancel();
       endpointAlarm.buffers = [];
     }
+    for (const endpoint of this.deviceEndpoints) {
+      endpoint.reset();
+    }
     this.resetAlarm.cancel();
     this.sofAlarm.cancel();
     this.hostTransactionAlarm.cancel();
@@ -490,14 +493,14 @@ export class RPUSBController extends BasePeripheral {
     }
   }
 
-  DPRAMUpdated(offset: number, value: number) {
+  DPRAMUpdated(offset: number, _value: number) {
     // Skip device-mode buffer control handling in host mode
     if (this.hostMode) {
       return;
     }
     if (offset >= EP0_IN_BUFFER_CONTROL && offset <= EP15_OUT_BUFFER_CONTROL) {
       const index = (offset - EP0_IN_BUFFER_CONTROL) >> 2;
-      this.deviceEndpoints[index]?.bufferControlWritten(value);
+      this.deviceEndpoints[index]?.bufferControlWritten();
     }
   }
 

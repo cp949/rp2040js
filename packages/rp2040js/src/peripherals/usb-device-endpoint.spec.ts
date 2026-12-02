@@ -58,7 +58,7 @@ function setup(options: { doubleBuffered?: boolean; out?: boolean } = {}) {
     /** 버퍼 제어 레지스터에 값을 쓰고 모듈에 알린다. 버스가 DPRAM 쓰기 뒤에 하는 일과 같다. */
     writeBufferControl(value: number) {
       view.setUint32(bufferControlOffset, value >>> 0, true);
-      endpoint.bufferControlWritten(value >>> 0);
+      endpoint.bufferControlWritten();
     },
     bufferControl: () => view.getUint32(bufferControlOffset, true),
     /** buf0·buf1 데이터 영역에 바이트를 채운다. */
@@ -170,6 +170,124 @@ describe('UsbDeviceEndpoint: IN 전송', () => {
       env.writeBufferControl(AVAILABLE0 | FULL0 | 2); // buf0 전송, 다음 선택은 buf1
       env.writeBufferControl(AVAILABLE0 | FULL0 | 2); // buf0만 다시 준비
       expect(writes(env.events)).toEqual([[0xa0, 0xa1]]);
+    });
+  });
+});
+
+describe('UsbDeviceEndpoint: OUT 전송', () => {
+  let env: ReturnType<typeof setup>;
+
+  const reads = (events: HostEvent[]) =>
+    events
+      .filter((event) => event.type === 'read')
+      .map((event) => (event as { length: number }).length);
+  const dataAt = (half: 0 | 1, length: number) =>
+    Array.from(env.bytes.slice(BUFFER_BASE + half * 64, BUFFER_BASE + half * 64 + length));
+
+  describe('단일 버퍼', () => {
+    beforeEach(() => {
+      env = setup({ out: true });
+    });
+
+    it('AVAILABLE이 켜지면 요청 길이를 알린다', () => {
+      env.writeBufferControl(AVAILABLE0 | 8);
+      expect(reads(env.events)).toEqual([8]);
+    });
+
+    it('호스트 데이터를 buf0에 채우고 FULL을 켜며 AVAILABLE을 지우고 길이를 쓴다', () => {
+      env.writeBufferControl(AVAILABLE0 | 8);
+      env.endpoint.readDone(new Uint8Array([1, 2, 3]));
+      expect(dataAt(0, 3)).toEqual([1, 2, 3]);
+      expect(env.bufferControl()).toBe(FULL0 | 3);
+      expect(env.events.at(-1)).toEqual({ type: 'done', out: true });
+    });
+
+    it('길이는 받은 길이와 요청 길이 중 작은 값이다', () => {
+      env.writeBufferControl(AVAILABLE0 | 2);
+      env.endpoint.readDone(new Uint8Array([1, 2, 3, 4]));
+      expect(dataAt(0, 4)).toEqual([1, 2, 0, 0]);
+      expect(env.bufferControl() & 0x3ff).toBe(2);
+    });
+
+    it('길이와 PID, LAST_BUFF만 남기고 나머지는 0으로 쓴다', () => {
+      const stall = 1 << 11;
+      env.writeBufferControl(AVAILABLE0 | PID0 | LAST0 | stall | 8);
+      env.endpoint.readDone(new Uint8Array([1]));
+      expect(env.bufferControl()).toBe(FULL0 | PID0 | LAST0 | 1);
+    });
+
+    it('FULL이 켜져 있으면 요청하지 않는다', () => {
+      env.writeBufferControl(AVAILABLE0 | FULL0 | 8);
+      expect(env.events).toEqual([]);
+    });
+
+    it('AVAILABLE 없이 쓰면 요청하지 않는다', () => {
+      env.writeBufferControl(8);
+      expect(env.events).toEqual([]);
+    });
+
+    it('요청 중에 다시 써도 같은 요청을 되풀이하지 않는다', () => {
+      env.writeBufferControl(AVAILABLE0 | 8);
+      env.writeBufferControl(AVAILABLE0 | 8);
+      expect(reads(env.events)).toEqual([8]);
+    });
+
+    it('전송이 끝난 뒤 다시 AVAILABLE을 쓰면 새로 요청한다', () => {
+      env.writeBufferControl(AVAILABLE0 | 8);
+      env.endpoint.readDone(new Uint8Array([1]));
+      env.writeBufferControl(AVAILABLE0 | 8);
+      expect(reads(env.events)).toEqual([8, 8]);
+    });
+
+    it('buf1 쪽 비트가 켜져 있어도 buf1을 요청하지 않고 채우지 않는다', () => {
+      env.writeBufferControl(AVAILABLE0 | 8 | AVAILABLE1 | (8 << 16));
+      env.endpoint.readDone(new Uint8Array([1, 2]));
+      expect(reads(env.events)).toEqual([8]);
+      expect(dataAt(1, 2)).toEqual([0, 0]);
+      expect(env.bufferControl() >>> 16).toBe(AVAILABLE0 | 8);
+    });
+
+    it('AVAILABLE이 아닌 절반에 도착한 데이터는 버린다', () => {
+      env.endpoint.readDone(new Uint8Array([1, 2]));
+      expect(dataAt(0, 2)).toEqual([0, 0]);
+      expect(env.events).toEqual([]);
+    });
+  });
+
+  describe('이중 버퍼', () => {
+    beforeEach(() => {
+      env = setup({ out: true, doubleBuffered: true });
+    });
+
+    it('buf0 요청이 끝난 뒤에 buf1을 요청한다', () => {
+      env.writeBufferControl((AVAILABLE1 | (6 << 16) | AVAILABLE0 | 4) >>> 0);
+      expect(reads(env.events)).toEqual([4]);
+      env.endpoint.readDone(new Uint8Array([1, 2]));
+      expect(reads(env.events)).toEqual([4, 6]);
+    });
+
+    it('buf1에도 데이터를 채우고 FULL과 길이를 쓴다', () => {
+      env.writeBufferControl((AVAILABLE1 | (6 << 16) | AVAILABLE0 | 4) >>> 0);
+      env.endpoint.readDone(new Uint8Array([1, 2]));
+      env.endpoint.readDone(new Uint8Array([7, 8, 9]));
+      expect(dataAt(0, 2)).toEqual([1, 2]);
+      expect(dataAt(1, 3)).toEqual([7, 8, 9]);
+      expect(env.bufferControl()).toBe((FULL1 | (3 << 16) | FULL0 | 2) >>> 0);
+    });
+
+    it('buf0이 아닌 buf1만 준비돼 있으면 요청하지 않는다', () => {
+      env.writeBufferControl((AVAILABLE1 | (6 << 16)) >>> 0);
+      expect(env.events).toEqual([]);
+    });
+
+    it('buf0 → buf1 → buf0 순서로 채운다', () => {
+      env.writeBufferControl((AVAILABLE1 | (6 << 16) | AVAILABLE0 | 4) >>> 0);
+      env.endpoint.readDone(new Uint8Array([1]));
+      env.endpoint.readDone(new Uint8Array([2]));
+      env.writeBufferControl(AVAILABLE0 | 4);
+      env.endpoint.readDone(new Uint8Array([3]));
+      expect(dataAt(0, 1)).toEqual([3]);
+      expect(dataAt(1, 1)).toEqual([2]);
     });
   });
 });

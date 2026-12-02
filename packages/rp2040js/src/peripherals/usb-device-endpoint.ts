@@ -42,6 +42,8 @@ export interface UsbEndpointHost {
 export class UsbDeviceEndpoint {
   /** 다음 전송에 쓸 버퍼 번호. 이중 버퍼에서만 뒤집힌다(§4.1.2.7.4, 379쪽). */
   private select = 0;
+  /** 호스트에 OUT 데이터를 청해 놓고 답을 기다리는 중인지 */
+  private readPending = false;
 
   constructor(
     readonly endpoint: number,
@@ -66,10 +68,10 @@ export class UsbDeviceEndpoint {
     return this.dpram.readUint32(this.controlOffset) & 0xffc0;
   }
 
-  /** 버퍼 제어 레지스터에 `value`를 썼다. */
-  bufferControlWritten(value: number) {
+  /** 버퍼 제어 레지스터에 값을 썼다. 값은 이미 DPRAM에 들어 있다. */
+  bufferControlWritten() {
     if (this.out) {
-      this.armOutLegacy(value);
+      this.armRead();
     } else {
       this.sendAvailable();
     }
@@ -113,39 +115,67 @@ export class UsbDeviceEndpoint {
     }
   }
 
-  /** 기존 OUT 처리. 이후 단계에서 규칙대로 바꾼다. */
-  private armOutLegacy(value: number) {
-    if (!(value & USB_BUF_CTRL_AVAILABLE)) {
+  /**
+   * OUT 토큰 처리(§4.1.2.8.3, 380쪽): 선택된 버퍼의 AVAILABLE이 켜져 있고 FULL이 꺼져 있을 때만 호스트에 데이터를 청한다.
+   * 호스트 쪽 응답은 비동기라서 응답이 올 때까지 같은 요청을 되풀이하지 않는다.
+   */
+  private armRead() {
+    if (this.readPending) {
       return;
     }
-    const offset = this.bufferControlOffset;
-    const doubleBuffer = this.doubleBuffered;
-    if (doubleBuffer && (value >> USB_BUF1_SHIFT) & USB_BUF_CTRL_AVAILABLE) {
-      const bufferLength = (value >> USB_BUF1_SHIFT) & USB_BUF_CTRL_LEN_MASK;
-      this.logStart(this.bufferOffset + USB_BUF1_OFFSET, bufferLength);
-      value &= ~(USB_BUF_CTRL_AVAILABLE << USB_BUF1_SHIFT);
-      this.dpram.writeUint32(offset, value);
-      this.host.startRead(this.endpoint, bufferLength);
+    const half = this.selectedHalf();
+    if (!(half & USB_BUF_CTRL_AVAILABLE) || half & USB_BUF_CTRL_FULL) {
+      return;
     }
-    const bufferLength = value & USB_BUF_CTRL_LEN_MASK;
-    this.logStart(this.bufferOffset, bufferLength);
-    value &= ~USB_BUF_CTRL_AVAILABLE;
-    this.dpram.writeUint32(offset, value);
-    this.host.startRead(this.endpoint, bufferLength);
+    const length = half & USB_BUF_CTRL_LEN_MASK;
+    this.logStart(this.bufferOffset + this.select * USB_BUF1_OFFSET, length);
+    this.readPending = true;
+    this.host.startRead(this.endpoint, length);
   }
 
-  /** 호스트가 OUT 데이터 `buffer`를 보냈다. */
-  readDone(buffer: Uint8Array) {
-    const bufferOffset = this.bufferOffset;
+  private selectedHalf() {
+    const word = this.dpram.readUint32(this.bufferControlOffset);
+    return (word >>> (this.select * USB_BUF1_SHIFT)) & 0xffff;
+  }
+
+  /** 선택된 절반만 `half`로 바꿔 쓴다. 다른 절반은 그대로 둔다. */
+  private writeSelectedHalf(half: number) {
     const offset = this.bufferControlOffset;
-    let bufControl = this.dpram.readUint32(offset);
-    const requestedLength = bufControl & USB_BUF_CTRL_LEN_MASK;
-    const newLength = Math.min(buffer.length, requestedLength);
-    bufControl |= USB_BUF_CTRL_FULL;
-    bufControl = (bufControl & ~USB_BUF_CTRL_LEN_MASK) | (newLength & USB_BUF_CTRL_LEN_MASK);
-    this.dpram.writeUint32(offset, bufControl);
-    this.dpram.set(buffer.subarray(0, newLength), bufferOffset);
+    const shift = this.select * USB_BUF1_SHIFT;
+    const kept = this.dpram.readUint32(offset) & ~(0xffff << shift);
+    this.dpram.writeUint32(offset, (kept | (half << shift)) >>> 0);
+  }
+
+  /**
+   * 호스트가 OUT 데이터 `buffer`를 보냈다.
+   * 선택된 버퍼에 채우고 그 절반을 FULL, 길이, PID, LAST_BUFF만 남긴 값으로 쓴다(AVAILABLE은 지운다).
+   */
+  readDone(buffer: Uint8Array) {
+    this.readPending = false;
+    const half = this.selectedHalf();
+    if (!(half & USB_BUF_CTRL_AVAILABLE) || half & USB_BUF_CTRL_FULL) {
+      // 실제 컨트롤러는 이 경우 NAK로 응답한다. CDC 호스트 쪽에는 재시도가 없어 데이터를 버린다.
+      this.host.debug(`OUT 버퍼가 준비되지 않아 데이터를 버림, endPoint=${this.endpoint}`);
+      return;
+    }
+    const length = Math.min(buffer.length, half & USB_BUF_CTRL_LEN_MASK);
+    const bufferOffset = this.bufferOffset + this.select * USB_BUF1_OFFSET;
+    this.dpram.set(buffer.subarray(0, length), bufferOffset);
+    this.writeSelectedHalf(
+      USB_BUF_CTRL_FULL | (half & (USB_BUF_CTRL_DATA1_PID | USB_BUF_CTRL_LAST_BUFF)) | length,
+    );
+    if (this.doubleBuffered) {
+      this.select ^= 1;
+    }
     this.host.bufferDone(this.endpoint, true);
+    // 이중 버퍼에서 다른 절반이 이미 준비돼 있으면 이어서 청한다.
+    this.armRead();
+  }
+
+  /** 컨트롤러 리셋으로 진행 중이던 전송을 버린다. */
+  reset() {
+    this.select = 0;
+    this.readPending = false;
   }
 
   private logStart(bufferOffset: number, length: number) {

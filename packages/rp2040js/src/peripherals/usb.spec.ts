@@ -236,12 +236,14 @@ describe('RPUSBController: 장치 모드 엔드포인트 버퍼', () => {
     dev.dpramWrite(bufferControl(1, true), BUF_AVAILABLE | 8);
 
     expect(dev.readRequests).toEqual([{ endpoint: 1, length: 8 }]);
-    expect(dev.dpramRead(bufferControl(1, true)) & BUF_AVAILABLE).toBe(0);
+    // AVAILABLE은 호스트 데이터로 버퍼를 채운 뒤에 지워진다(표 417).
+    expect(dev.dpramRead(bufferControl(1, true)) & BUF_AVAILABLE).toBe(BUF_AVAILABLE);
 
     dev.rp2040.usbCtrl.endpointReadDone(1, new Uint8Array([9, 8, 7, 6, 5]));
     dev.clock.advance(10);
 
     const control = dev.dpramRead(bufferControl(1, true));
+    expect(control & BUF_AVAILABLE).toBe(0);
     expect(control & BUF_FULL).toBe(BUF_FULL);
     expect(control & 0x3ff).toBe(5);
     expect(dev.dpramRead(BASE)).toBe(0x06070809);
