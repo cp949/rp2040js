@@ -84,8 +84,12 @@ export class Interpolator {
   private base2 = 0;
   private ctrl0 = 0;
   private ctrl1 = 0;
+  // 버스에 보이는 lane 결과. FORCE_MSB가 OR된 값이다
   private result0 = 0;
   private result1 = 0;
+  // 누산기로 되돌아가는 lane 결과. FORCE_MSB가 없다(표 59·60)
+  private lane0 = 0;
+  private lane1 = 0;
   private result2 = 0;
   private smresult0 = 0;
   private smresult1 = 0;
@@ -251,10 +255,12 @@ export class Interpolator {
 
     this.smresult0 = u32(result0);
     this.smresult1 = u32(result1);
-    this.result0 = u32(
-      do_blend ? alpha1 : (do_clamp ? clamp0 : addresult0) | (ctrl0.forceMSB << 28),
-    );
-    this.result1 = u32((do_blend ? blend1 : addresult1) | (ctrl0.forceMSB << 28));
+    // 데이터시트 표 59·60: FORCE_MSB는 버스에 보이는 결과의 29:28비트에만 OR한다.
+    // 내부 32비트 경로(누산기 되돌림)는 lane0·lane1 값을 그대로 쓴다.
+    this.lane0 = u32(do_blend ? alpha1 : do_clamp ? clamp0 : addresult0);
+    this.lane1 = u32(do_blend ? blend1 : addresult1);
+    this.result0 = do_blend ? this.lane0 : u32(this.lane0 | (ctrl0.forceMSB << 28));
+    this.result1 = u32(this.lane1 | (ctrl0.forceMSB << 28));
     this.result2 = u32(addresult2);
 
     ctrl0.overf0 = overf0;
@@ -268,8 +274,9 @@ export class Interpolator {
     const ctrl0 = new InterpolatorConfig(this.ctrl0);
     const ctrl1 = new InterpolatorConfig(this.ctrl1);
 
-    this.accum0 = u32(ctrl0.crossResult ? this.result1 : this.result0);
-    this.accum1 = u32(ctrl1.crossResult ? this.result0 : this.result1);
+    // FORCE_MSB는 내부 32비트 경로에 영향이 없으므로 FORCE_MSB 없는 lane 결과를 되돌린다
+    this.accum0 = ctrl0.crossResult ? this.lane1 : this.lane0;
+    this.accum1 = ctrl1.crossResult ? this.lane0 : this.lane1;
 
     this.update();
   }

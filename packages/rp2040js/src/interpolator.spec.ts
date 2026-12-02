@@ -291,3 +291,45 @@ describe('Interpolator 레지스터 접근', () => {
     expect(read(interp0, PEEK_LANE0)).toBe(0x1235);
   });
 });
+
+// 표 59·60: FORCE_MSB는 버스에 보이는 lane 결과의 29:28비트에만 OR한다. 내부 32비트 경로는 바뀌지 않는다.
+describe('Interpolator FORCE_MSB', () => {
+  it('POP은 버스 결과에만 FORCE_MSB를 넣고 누산기에는 넣지 않는다', () => {
+    const interp0 = new Interpolator(0);
+    interp0.write(CTRL_LANE0, ctrl({ forceMSB: 0b11 }));
+    interp0.write(BASE0, 0x10);
+
+    expect(read(interp0, POP_LANE0)).toBe(0x30000010);
+    expect(read(interp0, ACCUM0)).toBe(0x10);
+  });
+
+  it('두 번째 POP도 누산기에 쌓인 FORCE_MSB 없이 이어서 더한다', () => {
+    const interp0 = new Interpolator(0);
+    interp0.write(CTRL_LANE0, ctrl({ forceMSB: 0b10 }));
+    interp0.write(BASE0, 0x10);
+
+    read(interp0, POP_LANE0);
+
+    expect(read(interp0, POP_LANE0)).toBe(0x20000020);
+    expect(read(interp0, ACCUM0)).toBe(0x20);
+  });
+
+  it('CROSS_RESULT로 반대 누산기에 들어가는 값에도 FORCE_MSB가 없다', () => {
+    const interp0 = new Interpolator(0);
+    interp0.write(CTRL_LANE0, ctrl({ forceMSB: 0b01 }));
+    interp0.write(CTRL_LANE1, ctrl({ crossResult: true }));
+    interp0.write(BASE0, 0x10);
+
+    read(interp0, POP_FULL);
+
+    expect(read(interp0, ACCUM1)).toBe(0x10);
+  });
+
+  it('ACCUM0_ADD로 읽는 lane의 raw shift·mask 값에도 FORCE_MSB가 없다', () => {
+    const interp0 = new Interpolator(0);
+    interp0.write(CTRL_LANE0, ctrl({ forceMSB: 0b11 }));
+    interp0.write(ACCUM0, 0x5);
+
+    expect(read(interp0, ACCUM0_ADD)).toBe(0x5);
+  });
+});
