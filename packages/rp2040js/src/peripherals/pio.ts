@@ -25,26 +25,15 @@ const IRQ0_INTE = 0x12c; // Interrupt Enable for irq0 (IRQ0_INTF·IRQ0_INTS는 +
 const IRQ1_INTE = 0x138; // Interrupt Enable for irq1 (IRQ1_INTF·IRQ1_INTS는 +4, +8)
 
 // State-machine specific registers
-const TXF0 = 0x010;
-const TXF1 = 0x014;
-const TXF2 = 0x018;
-const TXF3 = 0x01c;
-const RXF0 = 0x020;
-const RXF1 = 0x024;
-const RXF2 = 0x028;
-const RXF3 = 0x02c;
+const TXF0 = 0x010; // TXF0~TXF3은 4바이트 간격으로 이어진다
+const RXF0 = 0x020; // RXF0~RXF3은 4바이트 간격으로 이어진다
 const SM0_CLKDIV = 0x0c8; // Clock divisor register for state machine 0
 const SM0_EXECCTRL = 0x0cc; // Execution/behavioural settings for state machine 0
 const SM0_SHIFTCTRL = 0x0d0; // Control behaviour of the input/output shift registers for state machine 0
 const SM0_ADDR = 0x0d4; // Current instruction address of state machine 0
 const SM0_INSTR = 0x0d8; // Write to execute an instruction immediately (including jumps) and then resume execution.
 const SM0_PINCTRL = 0x0dc; //State machine pin control
-const SM1_CLKDIV = 0x0e0;
-const SM1_PINCTRL = 0x0f4;
-const SM2_CLKDIV = 0x0f8;
-const SM2_PINCTRL = 0x10c;
-const SM3_CLKDIV = 0x110;
-const SM3_PINCTRL = 0x124;
+const SM_REGISTER_STRIDE = 0x18; // 상태 머신 n의 레지스터 묶음은 SM0 묶음에서 n * 0x18 뒤에 있다
 
 // FSTAT bits
 const FSTAT_TXEMPTY = 1 << 24;
@@ -1154,6 +1143,25 @@ export class StateMachine {
     }
   }
 }
+/**
+ * 상태 머신별 레지스터(CLKDIV~PINCTRL)를 가리키는 offset이면 상태 머신 번호를, 아니면 -1을 돌려준다.
+ * 묶음 사이의 정렬되지 않은 offset(PINCTRL 뒤 4바이트 미만)은 어느 상태 머신에도 속하지 않는다.
+ */
+function smRegisterMachineIndex(offset: number) {
+  if (offset < SM0_CLKDIV) {
+    return -1;
+  }
+  const index = Math.floor((offset - SM0_CLKDIV) / SM_REGISTER_STRIDE);
+  const withinBlock = offset - SM0_CLKDIV - index * SM_REGISTER_STRIDE;
+  return index < 4 && withinBlock <= SM0_PINCTRL - SM0_CLKDIV ? index : -1;
+}
+
+/** `base`부터 4바이트 간격으로 이어진 TXF·RXF 레지스터 4개 중 offset이 가리키는 상태 머신 번호. 없으면 -1 */
+function fifoMachineIndex(offset: number, base: number) {
+  const word = offset - base;
+  return word >= 0 && word <= 12 && (word & 3) === 0 ? word >> 2 : -1;
+}
+
 export class RPPIO extends BasePeripheral implements Peripheral {
   readonly instructions = new Uint32Array(32);
   readonly dreqRx = this.index ? dreqRx1 : dreqRx0;
@@ -1292,28 +1300,20 @@ export class RPPIO extends BasePeripheral implements Peripheral {
 
   protected peekUint32(offset: number) {
     // RXFn은 읽으면 RX FIFO에서 꺼낸다.
-    switch (offset) {
-      case RXF0:
-      case RXF1:
-      case RXF2:
-      case RXF3:
-        return 0;
+    if (fifoMachineIndex(offset, RXF0) >= 0) {
+      return 0;
     }
     return super.peekUint32(offset);
   }
 
   readUint32(offset: number) {
-    if (offset >= SM0_CLKDIV && offset <= SM0_PINCTRL) {
-      return this.machines[0].readUint32(offset - SM0_CLKDIV);
+    const smIndex = smRegisterMachineIndex(offset);
+    if (smIndex >= 0) {
+      return this.machines[smIndex].readUint32(offset - SM0_CLKDIV - smIndex * SM_REGISTER_STRIDE);
     }
-    if (offset >= SM1_CLKDIV && offset <= SM1_PINCTRL) {
-      return this.machines[1].readUint32(offset - SM1_CLKDIV);
-    }
-    if (offset >= SM2_CLKDIV && offset <= SM2_PINCTRL) {
-      return this.machines[2].readUint32(offset - SM2_CLKDIV);
-    }
-    if (offset >= SM3_CLKDIV && offset <= SM3_PINCTRL) {
-      return this.machines[3].readUint32(offset - SM3_CLKDIV);
+    const rxIndex = fifoMachineIndex(offset, RXF0);
+    if (rxIndex >= 0) {
+      return this.machines[rxIndex].readFIFO();
     }
 
     switch (offset) {
@@ -1345,14 +1345,6 @@ export class RPPIO extends BasePeripheral implements Peripheral {
           ((this.machines[3].fifos.rxCount & 0xf) << 28)
         );
 
-      case RXF0:
-        return this.machines[0].readFIFO();
-      case RXF1:
-        return this.machines[1].readFIFO();
-      case RXF2:
-        return this.machines[2].readFIFO();
-      case RXF3:
-        return this.machines[3].readFIFO();
       case IRQ:
         return this.irq;
       case IRQ_FORCE:
@@ -1382,20 +1374,14 @@ export class RPPIO extends BasePeripheral implements Peripheral {
       this.instructions[index] = value & 0xffff;
       return;
     }
-    if (offset >= SM0_CLKDIV && offset <= SM0_PINCTRL) {
-      this.machines[0].writeUint32(offset - SM0_CLKDIV, value);
+    const smIndex = smRegisterMachineIndex(offset);
+    if (smIndex >= 0) {
+      this.machines[smIndex].writeUint32(offset - SM0_CLKDIV - smIndex * SM_REGISTER_STRIDE, value);
       return;
     }
-    if (offset >= SM1_CLKDIV && offset <= SM1_PINCTRL) {
-      this.machines[1].writeUint32(offset - SM1_CLKDIV, value);
-      return;
-    }
-    if (offset >= SM2_CLKDIV && offset <= SM2_PINCTRL) {
-      this.machines[2].writeUint32(offset - SM2_CLKDIV, value);
-      return;
-    }
-    if (offset >= SM3_CLKDIV && offset <= SM3_PINCTRL) {
-      this.machines[3].writeUint32(offset - SM3_CLKDIV, value);
+    const txIndex = fifoMachineIndex(offset, TXF0);
+    if (txIndex >= 0) {
+      this.machines[txIndex].writeFIFO(value);
       return;
     }
     switch (offset) {
@@ -1417,18 +1403,6 @@ export class RPPIO extends BasePeripheral implements Peripheral {
         for (const machine of this.machines) {
           machine.fifos.clearFdebug(this.rawWriteValue >>> machine.index);
         }
-        break;
-      case TXF0:
-        this.machines[0].writeFIFO(value);
-        break;
-      case TXF1:
-        this.machines[1].writeFIFO(value);
-        break;
-      case TXF2:
-        this.machines[2].writeFIFO(value);
-        break;
-      case TXF3:
-        this.machines[3].writeFIFO(value);
         break;
       case IRQ:
         this.irq &= ~this.rawWriteValue;
