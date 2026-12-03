@@ -357,14 +357,13 @@ export class RPUART extends BasePeripheral implements Peripheral {
    * 기준은 FIFO를 켜면 UARTIFLS.TXIFLSEL이 정하고, 끄면 holding register가 비었을 때다.
    * 데이터시트 §4.2.6.3 Note: 리셋 뒤 데이터를 쓰기 전에는 켜지지 않는다.
    */
-  private updateTxInterrupt(alsoClear = 0) {
+  private updateTxInterrupt() {
     const txLevelSelect = Math.min(this.fifoLevelSelect & TXIFLSEL_MASK, 4);
     const level = this.fifosEnabled ? INTERRUPT_LEVELS[txLevelSelect] : 0;
     const met = this.txFIFO.itemCount <= level;
     // 기준을 넘으면 TXINTR를 끄고, 기준 아래로 새로 내려오면 켠다. 그대로면 건드리지 않는다.
-    // `alsoClear` 비트를 같이 지워 어느 경우든 IRQ 라인은 한 번만 보낸다.
     const touchTx = !met || !this.txLevelMet;
-    this.interrupts.assign(alsoClear | (touchTx ? UARTTXINTR : 0), met && touchTx ? UARTTXINTR : 0);
+    this.interrupts.assign(touchTx ? UARTTXINTR : 0, met && touchTx ? UARTTXINTR : 0);
     this.txLevelMet = met;
   }
 
