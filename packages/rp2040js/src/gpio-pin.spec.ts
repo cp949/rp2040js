@@ -2,52 +2,44 @@
 // 근거: 데이터시트 §2.19.4(pull은 출력 드라이버가 꺼졌을 때 레벨을 정한다), §2.19.4.1(PUE·PDE 동시 설정은 bus keeper),
 // §2.19.3(레벨·에지 인터럽트는 핀의 논리 값 기준), 표 346(PADS 비트).
 import { describe, expect, it, vi } from 'vitest';
+import {
+  IO_BANK0_BASE,
+  RESETS_RESET,
+  INTR0,
+  SIO_GPIO_OUT,
+  SIO_GPIO_OE,
+  PIO0_CTRL,
+  PIO0_SM0_INSTR,
+  PAD_IE,
+  PAD_PUE,
+  PAD_PULL_UP,
+  FUNCSEL_PWM,
+  FUNCSEL_SIO,
+  FUNCSEL_PIO0,
+  FUNCSEL_PIO1,
+  LEVEL_LOW,
+  LEVEL_HIGH,
+  EDGE_HIGH,
+  setPad,
+  setFunction,
+  readIntr,
+  driveFromSio,
+} from '../test-utils/gpio-test-utils.js';
 import { MockClock } from './clock/mock-clock.js';
 import { GPIOPin, GPIOPinState } from './gpio-pin.js';
 import { RP2040 } from './rp2040.js';
 import { PIO_DEST_PINDIRS, PIO_DEST_PINS, pioSET, pioWAIT } from './utils/pio-assembler.js';
 
-const PADS_BANK0_GPIO0 = 0x4001c004;
-const IO_BANK0_BASE = 0x40014000;
-const RESETS_RESET = 0x4000c000;
 const RESETS_ALL_BLOCKS = 0x1ffffff;
-const INTR0 = IO_BANK0_BASE + 0xf0;
 const PROC1_INTE0 = 0x130;
 const SIO_GPIO_IN = 0xd0000004;
-const SIO_GPIO_OUT = 0xd0000010;
-const SIO_GPIO_OE = 0xd0000020;
-const PIO0_CTRL = 0x50200000;
-const PIO0_SM0_INSTR = 0x502000d8;
 const PIO1_SM0_INSTR = 0x503000d8;
 
-// 표 346: PDE=bit 2, PUE=bit 3, IE=bit 6, OD=bit 7. 리셋값 0x56은 PDE가 켜져 있다.
-const PAD_IE = 0x40;
 const PAD_OD = 0x80;
 const PAD_PDE = 0x04;
-const PAD_PUE = 0x08;
 const PAD_NO_PULL = PAD_IE;
-const PAD_PULL_UP = PAD_IE | PAD_PUE;
 const PAD_PULL_DOWN = PAD_IE | PAD_PDE;
 const PAD_KEEPER = PAD_IE | PAD_PUE | PAD_PDE;
-
-const FUNCSEL_PWM = 4;
-const FUNCSEL_SIO = 5;
-// FUNCSEL 6, 7은 구현의 상수를 import하지 않고 표 280의 번호를 그대로 둔다. 상수가 틀려도 이 테스트가 잡는다.
-const FUNCSEL_PIO0 = 6;
-const FUNCSEL_PIO1 = 7;
-
-// 핀마다 4비트다. bit 0 LEVEL_LOW, bit 1 LEVEL_HIGH, bit 2 EDGE_LOW, bit 3 EDGE_HIGH(표 315).
-const LEVEL_LOW = 1 << 0;
-const LEVEL_HIGH = 1 << 1;
-const EDGE_HIGH = 1 << 3;
-
-function setPad(rp2040: RP2040, pin: number, value: number) {
-  rp2040.writeUint32(PADS_BANK0_GPIO0 + pin * 4, value);
-}
-
-function setFunction(rp2040: RP2040, pin: number, funcsel: number) {
-  rp2040.writeUint32(IO_BANK0_BASE + pin * 8 + 4, funcsel);
-}
 
 function readIn(rp2040: RP2040, pin: number) {
   return !!(rp2040.readUint32(SIO_GPIO_IN) & (1 << pin));
@@ -60,17 +52,6 @@ const IRQ_IO_BANK0 = 13;
 function irq13Levels(rp2040: RP2040, core: 0 | 1) {
   const setLine = vi.spyOn(rp2040.cores[core].nvic, 'setLine');
   return () => setLine.mock.calls.filter(([irq]) => irq === IRQ_IO_BANK0).map(([, value]) => value);
-}
-
-function readIntr(rp2040: RP2040, pin: number) {
-  return (rp2040.readUint32(INTR0 + (pin >> 3) * 4) >>> ((pin & 7) * 4)) & 0xf;
-}
-
-// 핀이 SIO 출력으로 구동된다.
-function driveFromSio(rp2040: RP2040, pin: number, high: boolean) {
-  setFunction(rp2040, pin, FUNCSEL_SIO);
-  rp2040.writeUint32(SIO_GPIO_OUT, high ? 1 << pin : 0);
-  rp2040.writeUint32(SIO_GPIO_OE, 1 << pin);
 }
 
 describe('GPIO 입력: pull', () => {
