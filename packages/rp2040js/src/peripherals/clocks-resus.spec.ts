@@ -44,12 +44,36 @@ import {
   GPIO10_EDGE_HIGH,
   createRP2040,
   createSdkChip,
-  initPllUsb,
-  createChipWithRefFromRosc,
-  status,
-  selected,
+  CLK_SYS_SELECTED,
+  CLK_SYS_RESUS_STATUS,
+  PLL_USB_BASE,
 } from '../../test-utils/clocks-resus-test-utils.js';
 import { RP2040 } from '../rp2040.js';
+
+/** PLL_USB를 12 MHz × 40 / (5 × 2) = 48 MHz로 켠다. */
+function initPllUsb(rp2040: RP2040) {
+  rp2040.writeUint32(PLL_USB_BASE + 0x04, 0);
+  rp2040.writeUint32(PLL_USB_BASE + 0x00, 1);
+  rp2040.writeUint32(PLL_USB_BASE + 0x08, 40);
+  rp2040.writeUint32(PLL_USB_BASE + 0x0c, (5 << 16) | (2 << 12));
+}
+
+/** clk_ref는 ROSC(6.5 MHz)이고 clk_sys는 AUX로 `auxsrc`를 고른다. XOSC는 켜 둔다. */
+function createChipWithRefFromRosc(auxsrc: number) {
+  const { clock, rp2040 } = createRP2040();
+  rp2040.writeUint32(XOSC_CTRL, OSC_ENABLE | XOSC_FREQ_RANGE);
+  rp2040.writeUint32(PLL_PWR, 0);
+  rp2040.writeUint32(PLL_CS, 1);
+  rp2040.writeUint32(PLL_FBDIV_INT, 125);
+  rp2040.writeUint32(PLL_PRIM, (6 << 16) | (2 << 12));
+  rp2040.writeUint32(CLK_SYS_CTRL, CLK_SYS_SRC_AUX | auxsrc);
+  return { clock, rp2040 };
+}
+
+/** CLK_SYS_RESUS_STATUS를 읽는다. */
+const status = (rp2040: RP2040) => rp2040.readUint32(CLK_SYS_RESUS_STATUS);
+/** CLK_SYS_SELECTED를 읽는다. */
+const selected = (rp2040: RP2040) => rp2040.readUint32(CLK_SYS_SELECTED);
 
 describe('CLK_SYS_RESUS_CTRL·CLK_SYS_RESUS_STATUS 레지스터', () => {
   it('리셋 직후 CTRL은 0xff이고 STATUS는 0이다', () => {

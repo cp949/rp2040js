@@ -3,6 +3,7 @@
 // §2.19.3(레벨·에지 인터럽트는 핀의 논리 값 기준), 표 346(PADS 비트).
 // 대상: pull, bus keeper와 floating, 핀 자신의 출력, FUNCSEL별 출력 소스, pad 변경 뒤 재평가, pad OD 리스너.
 // 경계: 인터럽트 라인 갱신, 핀 갱신 알림의 순서·횟수, 인터럽트 니블 계산은 gpio-pin-notify.spec.ts에 둔다.
+// 칩 없이 모듈 경계에서 보는 pad 해석과 출력 소스 등록부는 gpio-pad.spec.ts, gpio-output-sources.spec.ts에 있다.
 import { describe, expect, it, vi } from 'vitest';
 import {
   IO_BANK0_BASE,

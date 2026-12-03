@@ -2,7 +2,7 @@
 // 값은 RP2040 데이터시트 §2.19(GPIO)의 표 280·315·346을 따른다. 시험 전용이라 `src`의 공개 진입점에서 내보내지 않는다.
 import { RP2040 } from '../src/rp2040.js';
 
-export const PADS_BANK0_GPIO0 = 0x4001c004;
+const PADS_BANK0_GPIO0 = 0x4001c004;
 export const IO_BANK0_BASE = 0x40014000;
 export const RESETS_RESET = 0x4000c000;
 export const INTR0 = IO_BANK0_BASE + 0xf0;

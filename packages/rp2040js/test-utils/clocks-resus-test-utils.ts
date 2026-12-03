@@ -10,7 +10,7 @@ export const CLK_SYS_CTRL = CLOCKS_BASE + 0x3c;
 export const CLK_SYS_DIV = CLOCKS_BASE + 0x40;
 export const CLK_USB_CTRL = CLOCKS_BASE + 0x54;
 export const CLK_USB_DIV = CLOCKS_BASE + 0x58;
-const CLK_SYS_SELECTED = CLOCKS_BASE + 0x44;
+export const CLK_SYS_SELECTED = CLOCKS_BASE + 0x44;
 export const CLK_SYS_RESUS_CTRL = CLOCKS_BASE + 0x78;
 export const CLK_SYS_RESUS_STATUS = CLOCKS_BASE + 0x7c;
 export const WAKE_EN0 = CLOCKS_BASE + 0xa0;
@@ -30,7 +30,7 @@ export const PLL_PWR = PLL_SYS_BASE + 0x04;
 export const PLL_FBDIV_INT = PLL_SYS_BASE + 0x08;
 export const PLL_PRIM = PLL_SYS_BASE + 0x0c;
 
-const PLL_USB_BASE = 0x4002c000;
+export const PLL_USB_BASE = 0x4002c000;
 
 export const XOSC_CTRL = 0x40024000;
 export const XOSC_DORMANT = 0x40024008;
@@ -89,28 +89,3 @@ export function createSdkChip() {
   expect(rp2040.clocks.frequency('sys')).toEqual(125 * MHz);
   return { clock, rp2040 };
 }
-
-/** PLL_USB를 12 MHz × 40 / (5 × 2) = 48 MHz로 켠다. */
-export function initPllUsb(rp2040: RP2040) {
-  rp2040.writeUint32(PLL_USB_BASE + 0x04, 0);
-  rp2040.writeUint32(PLL_USB_BASE + 0x00, 1);
-  rp2040.writeUint32(PLL_USB_BASE + 0x08, 40);
-  rp2040.writeUint32(PLL_USB_BASE + 0x0c, (5 << 16) | (2 << 12));
-}
-
-/** clk_ref는 ROSC(6.5 MHz)이고 clk_sys는 AUX로 `auxsrc`를 고른다. XOSC는 켜 둔다. */
-export function createChipWithRefFromRosc(auxsrc: number) {
-  const { clock, rp2040 } = createRP2040();
-  rp2040.writeUint32(XOSC_CTRL, OSC_ENABLE | XOSC_FREQ_RANGE);
-  rp2040.writeUint32(PLL_PWR, 0);
-  rp2040.writeUint32(PLL_CS, 1);
-  rp2040.writeUint32(PLL_FBDIV_INT, 125);
-  rp2040.writeUint32(PLL_PRIM, (6 << 16) | (2 << 12));
-  rp2040.writeUint32(CLK_SYS_CTRL, CLK_SYS_SRC_AUX | auxsrc);
-  return { clock, rp2040 };
-}
-
-/** CLK_SYS_RESUS_STATUS를 읽는다. */
-export const status = (rp2040: RP2040) => rp2040.readUint32(CLK_SYS_RESUS_STATUS);
-/** CLK_SYS_SELECTED를 읽는다. */
-export const selected = (rp2040: RP2040) => rp2040.readUint32(CLK_SYS_SELECTED);

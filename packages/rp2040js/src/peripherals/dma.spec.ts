@@ -1,6 +1,7 @@
 // DMA 채널 체이닝, 채널 레지스터 범위, 채널 완료 인터럽트(INTR·INTE·INTF·INTS)와 IRQ 라인을 RP2040 버스로 확인한다.
 // 경계: sniffer는 dma-sniffer.spec.ts, 전송 시퀀스 수명과 CHAN_ABORT·MULTI_CHAN_TRIGGER·FIFO_LEVELS·리셋은 dma-transfer-sequence.spec.ts,
 // 페이싱 타이머·주소 링·DREQ 신용·버스 오류는 dma-pacing·dma-ring·dma-dreq-credit·dma-bus-error.spec.ts에 둔다.
+// 'DMA' 묶음 안의 pacing timer 시험은 래퍼째 이 파일에 남긴다. 나머지 페이싱 규칙은 dma-pacing.spec.ts에 있다.
 import { describe, expect, it } from 'vitest';
 import {
   INTR,

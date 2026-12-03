@@ -1,6 +1,6 @@
 // CLOCKS 인터럽트와 WAKE_EN·SLEEP_EN·ENABLED 레지스터를 RP2040 버스로 확인한다. IRQ는 `core.nvic.pending`과 `setInterrupt`로 읽는다.
 // 대상: INTR·INTE·INTF·INTS(표 254~257), WAKE_EN0·1, SLEEP_EN0·1, ENABLED0·1.
-// 경계: 인터럽트를 올리는 클록 복구 동작은 clocks-resus.spec.ts에 둔다. 여기서는 복구를 일으켜 인터럽트 레지스터를 확인하는 시험만 둔다.
+// 경계: 인터럽트를 올리는 클록 복구 동작은 clocks-resus.spec.ts에 둔다. 인터럽트 시험은 복구를 일으켜 레지스터 값만 확인한다.
 import { describe, expect, it, vi } from 'vitest';
 import {
   CLK_SYS_CTRL,
