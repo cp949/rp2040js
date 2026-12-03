@@ -1,24 +1,74 @@
 // I2C 인터럽트 마스크와 raw 인터럽트를 RP2040 버스로 확인한다.
 // 근거: 데이터시트 표 483(IC_INTR_MASK, 리셋값 0x8ff), 표 484(IC_RAW_INTR_STAT).
 import { describe, expect, it, vi } from 'vitest';
+import {
+  I2C0_BASE,
+  IC_INTR_STAT,
+  IC_INTR_MASK,
+  IC_RAW_INTR_STAT,
+  IC_DATA_CMD,
+  INTR_MASK_RESET,
+  R_RX_UNDER,
+  NVIC_ISPR,
+  NVIC_ICPR,
+  IC_ENABLE,
+  R_STOP_DET,
+  I2C0_IRQ,
+  IC_CON,
+  IC_RX_TL,
+  IC_TX_TL,
+  R_TX_EMPTY,
+  R_RX_FULL,
+  R_START_DET,
+  R_RX_OVER,
+  R_TX_OVER,
+  R_ACTIVITY,
+  R_GEN_CALL,
+  CMD_READ,
+  CMD_STOP,
+  TX_EMPTY_CTRL,
+  createReader,
+  irqLineHigh,
+  IC_CLR_INTR,
+  IC_CLR_ACTIVITY,
+  IC_STATUS,
+  IC_STATUS_ACTIVITY,
+  IC_CON_RESET,
+  IC_CON_10BITADDR_MASTER,
+  IC_ENABLE_TX_CMD_BLOCK,
+  IC_TAR,
+  IC_SAR,
+  IC_SS_SCL_HCNT,
+  IC_SS_SCL_LCNT,
+  IC_FS_SCL_HCNT,
+  IC_FS_SCL_LCNT,
+  IC_FS_SPKLEN,
+  SPEED_SHIFT,
+  SPEED_MASK,
+  IC_TX_ABRT_SOURCE,
+  IC_TXFLR,
+  IC_ENABLE_ABORT,
+  ATOMIC_CLEAR,
+  R_TX_ABRT,
+  ABRT_USER_ABRT,
+  ABRT_7B_ADDR_NOACK,
+  TX_FLUSH_CNT_SHIFT,
+  IC_SDA_HOLD,
+  IC_SLV_DATA_NACK_ONLY,
+  IC_SDA_SETUP,
+  IC_CLR_TX_ABRT,
+  IC_RXFLR,
+  CMD_RESTART,
+  IC_STATUS_TFNF,
+  IC_STATUS_TFE,
+  IC_TAR_SPECIAL,
+  IC_TAR_GC_OR_START,
+  ABRT_GCALL_NOACK,
+  ABRT_GCALL_READ,
+} from '../../test-utils/i2c-test-utils.js';
 import { MockClock } from '../clock/mock-clock.js';
-import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { DREQChannel } from './dma.js';
-
-const I2C0_BASE = 0x40044000;
-const IC_INTR_STAT = I2C0_BASE + 0x2c;
-const IC_INTR_MASK = I2C0_BASE + 0x30;
-const IC_RAW_INTR_STAT = I2C0_BASE + 0x34;
-const IC_DATA_CMD = I2C0_BASE + 0x10;
-// M_GEN_CALL(11)과 M_RX_DONE..M_RX_UNDER(7..0)가 켜져 있다
-const INTR_MASK_RESET = 0x8ff;
-const R_RX_UNDER = 1 << 0;
-const NVIC_ISPR = 0xe000e200;
-const NVIC_ICPR = 0xe000e280;
-const IC_ENABLE = I2C0_BASE + 0x6c;
-const R_STOP_DET = 1 << 9;
-const I2C0_IRQ = IRQ.I2C0;
 
 describe('RPI2C: IC_INTR_MASK 리셋값', () => {
   it('생성 직후와 reset() 뒤 IC_INTR_MASK는 0x8ff다', () => {
@@ -63,36 +113,6 @@ describe('RPI2C: IC_INTR_MASK 리셋값', () => {
     expect(rp2040.readUint32(IC_INTR_STAT) & R_STOP_DET).toBe(0);
   });
 });
-
-const IC_CON = I2C0_BASE + 0x00;
-const IC_RX_TL = I2C0_BASE + 0x38;
-const IC_TX_TL = I2C0_BASE + 0x3c;
-const R_TX_EMPTY = 1 << 4;
-const R_RX_FULL = 1 << 2;
-const R_START_DET = 1 << 10;
-const R_RX_OVER = 1 << 1;
-const R_TX_OVER = 1 << 3;
-const R_ACTIVITY = 1 << 8;
-const R_GEN_CALL = 1 << 11;
-const CMD_READ = 1 << 8;
-const CMD_STOP = 1 << 9;
-const TX_EMPTY_CTRL = 1 << 8;
-
-/** 주소에 ACK하고 읽기마다 0x42를 돌려주는 I2C0을 만든다. */
-function createReader() {
-  const rp2040 = new RP2040(new MockClock());
-  const i2c = rp2040.i2c[0];
-  i2c.onConnect = () => i2c.completeConnect(true);
-  i2c.onReadByte = () => i2c.completeRead(0x42);
-  return rp2040;
-}
-
-/** NVIC pending은 래치다. ICPR로 지운 뒤에도 pending이면 I2C0_IRQ 라인이 high다. */
-function irqLineHigh(rp2040: RP2040) {
-  rp2040.writeUint32(NVIC_ICPR, 1 << I2C0_IRQ);
-  return (rp2040.readUint32(NVIC_ISPR) & (1 << I2C0_IRQ)) !== 0;
-}
-
 // TX_EMPTY와 RX_FULL은 FIFO 수준을 따르는 레벨 신호다. IC_ENABLE=0은 상태 비트를 지운다(표 484).
 // IRQ 라인 단언은 마스크를 한 비트로 좁혀 다른 레벨 비트가 라인을 붙잡지 않게 한다.
 describe('RPI2C: IC_RAW_INTR_STAT 자동 갱신', () => {
@@ -293,15 +313,6 @@ describe('RPI2C: IC_RAW_INTR_STAT 자동 갱신', () => {
     expect(irqLineHigh(rp2040)).toBe(false);
   });
 });
-
-const IC_CLR_INTR = I2C0_BASE + 0x40;
-const IC_CLR_ACTIVITY = I2C0_BASE + 0x5c;
-const IC_STATUS = I2C0_BASE + 0x70;
-const IC_STATUS_ACTIVITY = 1 << 0;
-const IC_CON_RESET = 0x65; // 표 474 리셋값
-const IC_CON_10BITADDR_MASTER = 1 << 4;
-const IC_ENABLE_TX_CMD_BLOCK = 1 << 2;
-
 // 표 474: IC_CON은 IC_ENABLE[0]=0일 때만 쓸 수 있고 다른 때 쓰기는 효과가 없다.
 describe('RPI2C: IC_CON 쓰기 보호', () => {
   it('IC_ENABLE=1이면 IC_CON 쓰기를 무시하고 IC_ENABLE=0이면 반영한다', () => {
@@ -328,7 +339,6 @@ describe('RPI2C: IC_CON 쓰기 보호', () => {
     expect(rp2040.readUint32(IC_CON)).toBe(0x3fd);
   });
 });
-
 // 표 484 ACTIVITY: 버스 활동을 잡아 지울 때까지 유지한다. 유휴가 되어도 남는다.
 // 표 494 IC_CLR_ACTIVITY: 아직 버스에서 활동 중이면 ACTIVITY를 지우지 않는다.
 describe('RPI2C: raw ACTIVITY', () => {
@@ -425,17 +435,6 @@ describe('RPI2C: raw ACTIVITY', () => {
     expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_ACTIVITY).toBe(0);
   });
 });
-
-const IC_TAR = I2C0_BASE + 0x04;
-const IC_SAR = I2C0_BASE + 0x08;
-const IC_SS_SCL_HCNT = I2C0_BASE + 0x14;
-const IC_SS_SCL_LCNT = I2C0_BASE + 0x18;
-const IC_FS_SCL_HCNT = I2C0_BASE + 0x1c;
-const IC_FS_SCL_LCNT = I2C0_BASE + 0x20;
-const IC_FS_SPKLEN = I2C0_BASE + 0xa0;
-const SPEED_SHIFT = 1;
-const SPEED_MASK = 0x3 << SPEED_SHIFT;
-
 // 표 475·476·478~481·511: IC_ENABLE[0]=0일 때만 쓸 수 있다.
 // IC_TAR는 표 475 설명과 §4.3.6.3 Note를 따른다. 켜진 동안 쓰기를 무시하는 것은 가정이다.
 describe('RPI2C: 설정 레지스터 쓰기 보호', () => {
@@ -497,7 +496,6 @@ describe('RPI2C: 설정 레지스터 쓰기 보호', () => {
     },
   );
 });
-
 // 표 478~481, 511: 최솟값보다 작은 값을 쓰면 하드웨어가 최솟값으로 바꾼다
 describe('RPI2C: 설정 레지스터 최솟값과 비트 폭', () => {
   it.each([
@@ -547,7 +545,6 @@ describe('RPI2C: 설정 레지스터 최솟값과 비트 폭', () => {
     expect(rp2040.readUint32(IC_FS_SPKLEN)).toBe(11);
   });
 });
-
 // 표 474 SPEED: 1~IC_MAX_SPEED_MODE 밖의 값은 IC_MAX_SPEED_MODE가 된다. 표 513: MAX_SPEED_MODE는 FAST(2)다.
 describe('RPI2C: IC_CON.SPEED 보정', () => {
   it.each([
@@ -563,16 +560,6 @@ describe('RPI2C: IC_CON.SPEED 보정', () => {
     expect(rp2040.i2c[0].speed).toBe(expected);
   });
 });
-
-const IC_TX_ABRT_SOURCE = I2C0_BASE + 0x80;
-const IC_TXFLR = I2C0_BASE + 0x74;
-const IC_ENABLE_ABORT = 1 << 1;
-const ATOMIC_CLEAR = 0x3000; // 원자적 비트 지우기 별칭(§2.1.2)
-const R_TX_ABRT = 1 << 6;
-const ABRT_USER_ABRT = 1 << 16;
-const ABRT_7B_ADDR_NOACK = 1 << 0;
-const TX_FLUSH_CNT_SHIFT = 23;
-
 // §4.3.10.4, IC_ENABLE ABORT: 현재 전송을 마친 뒤 STOP을 내고 TX FIFO를 비운다.
 // 그다음 TX_ABRT를 세우고 ABORT 비트는 저절로 0이 된다.
 describe('RPI2C: IC_ENABLE.ABORT', () => {
@@ -829,11 +816,6 @@ describe('RPI2C: IC_ENABLE.ABORT', () => {
     expect(source >>> TX_FLUSH_CNT_SHIFT).toBe(16);
   });
 });
-
-const IC_SDA_HOLD = I2C0_BASE + 0x7c;
-const IC_SLV_DATA_NACK_ONLY = I2C0_BASE + 0x84;
-const IC_SDA_SETUP = I2C0_BASE + 0x94;
-
 // 표 502·504·508: 리셋값, 쓰기 비트, IC_ENABLE[0]=0일 때만 쓰기
 describe('RPI2C: IC_SDA_HOLD·IC_SDA_SETUP·IC_SLV_DATA_NACK_ONLY', () => {
   it.each([
@@ -884,7 +866,6 @@ describe('RPI2C: IC_SDA_HOLD·IC_SDA_SETUP·IC_SLV_DATA_NACK_ONLY', () => {
     expect(rp2040.readUint32(IC_SDA_HOLD)).toBe(0x00050000);
   });
 });
-
 // 표 475: IC_TAR는 bit 11:0이다. bit 11 SPECIAL, bit 10 GC_OR_START, bit 9:0 주소.
 describe('RPI2C: IC_TAR bit 11:10', () => {
   it('IC_TAR는 bit 11:0을 저장한다', () => {
@@ -920,7 +901,6 @@ describe('RPI2C: IC_TAR bit 11:10', () => {
     expect(source & ABRT_GCALL_NOACK).toBe(0);
   });
 });
-
 // pico-sdk i2c_set_baudrate()는 hw_write_masked로 IC_SDA_HOLD의 TX_HOLD(bit 15:0)만 바꾼다
 describe('RPI2C: IC_SDA_HOLD 원자적 별칭 쓰기', () => {
   it('XOR 별칭으로 TX_HOLD만 바꾸면 RX_HOLD(bit 23:16)가 남는다', () => {
@@ -931,10 +911,6 @@ describe('RPI2C: IC_SDA_HOLD 원자적 별칭 쓰기', () => {
     expect(rp2040.readUint32(IC_SDA_HOLD)).toBe(0x00030026);
   });
 });
-
-const IC_CLR_TX_ABRT = I2C0_BASE + 0x54;
-const IC_RXFLR = I2C0_BASE + 0x78;
-
 // 표 484 TX_ABRT Note: TX abort는 TX·RX FIFO를 비우고 IC_CLR_TX_ABRT를 읽을 때까지 그 상태를 유지한다.
 // 표 503: IC_TX_ABRT_SOURCE는 IC_CLR_TX_ABRT·IC_CLR_INTR를 읽을 때 지워지고, TX_FLUSH_CNT는 비활성화 때 0이 된다.
 describe('RPI2C: TX abort의 FIFO와 IC_TX_ABRT_SOURCE', () => {
@@ -1114,11 +1090,6 @@ describe('RPI2C: TX abort의 FIFO와 IC_TX_ABRT_SOURCE', () => {
     expect(irqLineHigh(rp2040)).toBe(false);
   });
 });
-
-const CMD_RESTART = 1 << 10;
-const IC_STATUS_TFNF = 1 << 1;
-const IC_STATUS_TFE = 1 << 2;
-
 // §4.3.10.2.1 IC_DATA_CMD 쓰기 단계: 꺼진 동안 버퍼를 비운 채 유지한다. 켜기 전에 쓴 데이터와 명령은 잃는다.
 describe('RPI2C: IC_ENABLE=0일 때 IC_DATA_CMD 쓰기', () => {
   // 쓰기 바이트를 기록하고 주소·쓰기에 ACK하는 I2C0을 만든다
@@ -1204,12 +1175,6 @@ describe('RPI2C: IC_ENABLE=0일 때 IC_DATA_CMD 쓰기', () => {
     expect(writes).toEqual([]);
   });
 });
-
-const IC_TAR_SPECIAL = 1 << 11;
-const IC_TAR_GC_OR_START = 1 << 10;
-const ABRT_GCALL_NOACK = 1 << 4;
-const ABRT_GCALL_READ = 1 << 5;
-
 // 표 475 IC_TAR, 표 503 ABRT_GCALL_NOACK·ABRT_GCALL_READ
 describe('RPI2C: 주소 단계(7-bit 마스크·General Call·START BYTE)', () => {
   // 주소·바이트를 기록하는 I2C0을 만든다. ack로 주소 응답을 정한다.
@@ -1411,7 +1376,6 @@ describe('RPI2C: 주소 단계(7-bit 마스크·General Call·START BYTE)', () =
     expect(events[0]).toBe('connect 42 w');
   });
 });
-
 describe('RPI2C: IC_DMA_CR·IC_DMA_TDLR·IC_DMA_RDLR와 DMA 요청(DREQ)', () => {
   const IC_DMA_CR = I2C0_BASE + 0x88;
   const IC_DMA_TDLR = I2C0_BASE + 0x8c;
@@ -1497,7 +1461,6 @@ describe('RPI2C: IC_DMA_CR·IC_DMA_TDLR·IC_DMA_RDLR와 DMA 요청(DREQ)', () =>
     expect(rxDreq(rp2040)).toBe(true);
   });
 });
-
 describe('RPI2C: 인터럽트 레지스터 쓰기 규칙', () => {
   const ATOMIC_XOR = 0x1000;
   const ATOMIC_SET = 0x2000;
@@ -1551,7 +1514,6 @@ describe('RPI2C: 인터럽트 레지스터 쓰기 규칙', () => {
     expect(calls).toBe(0);
   });
 });
-
 describe('RPI2C: IC_ACK_GENERAL_CALL·IC_CLR_RESTART_DET (표 497·511)', () => {
   const IC_ACK_GENERAL_CALL = I2C0_BASE + 0x98;
   const IC_CLR_RESTART_DET = I2C0_BASE + 0xa8;
@@ -1582,7 +1544,6 @@ describe('RPI2C: IC_ACK_GENERAL_CALL·IC_CLR_RESTART_DET (표 497·511)', () => 
     expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_RESTART_DET).toBe(R_RESTART_DET);
   });
 });
-
 // 표 477 IC_DATA_CMD: FIRST_DATA_BYTE(비트 11), RESTART(비트 10), IC_CON.IC_RESTART_EN(표 474)
 describe('RPI2C: RESTART와 FIRST_DATA_BYTE', () => {
   const CON_RESTART_EN = 1 << 5;
