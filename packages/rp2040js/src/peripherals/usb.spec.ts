@@ -1,46 +1,37 @@
 import { describe, expect, it } from 'vitest';
+import {
+  USBCTRL_REGS,
+  MAIN_CTRL,
+  SIE_CTRL,
+  SIE_STATUS,
+  BUFF_STATUS,
+  INTR,
+  nakDevice,
+  ATOMIC_SET,
+  ATOMIC_CLEAR,
+  MAIN_CTRL_CONTROLLER_EN,
+  MAIN_CTRL_HOST_NDEVICE,
+} from '../../test-utils/usb-test-utils.js';
 import { MockClock } from '../clock/mock-clock.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { USBDevice } from '../usb/usb-device.js';
 
-const USBCTRL_REGS = 0x50110000;
-const MAIN_CTRL = USBCTRL_REGS + 0x40;
-const SIE_CTRL = USBCTRL_REGS + 0x4c;
-const SIE_STATUS = USBCTRL_REGS + 0x50;
-const BUFF_STATUS = USBCTRL_REGS + 0x58;
 const BUFF_CPU_SHOULD_HANDLE = USBCTRL_REGS + 0x5c;
 const EP_ABORT = USBCTRL_REGS + 0x60;
 const EP_ABORT_DONE = USBCTRL_REGS + 0x64;
-const INTR = USBCTRL_REGS + 0x8c;
 const INTE = USBCTRL_REGS + 0x90;
 const INTF = USBCTRL_REGS + 0x94;
 const INTS = USBCTRL_REGS + 0x98;
 
 const ATOMIC_XOR = 0x1000;
-const ATOMIC_SET = 0x2000;
-const ATOMIC_CLEAR = 0x3000;
 
-const MAIN_CTRL_CONTROLLER_EN = 1 << 0;
-const MAIN_CTRL_HOST_NDEVICE = 1 << 1;
 const SIE_STATUS_SPEED_BITS = 0x3 << 8;
 const SIE_STATUS_SPEED_FS = 0x2 << 8;
 const INTR_HOST_CONN_DIS = 1 << 0;
 const INTR_SETUP_REQ = 1 << 16;
 const INTR_BUFF_STATUS = 1 << 4;
 const SIE_STATUS_SETUP_REC = 1 << 17;
-
-/** 모든 요청에 NAK로 응답하는 최소 장치 */
-function nakDevice(): USBDevice {
-  const nak = () => ({ status: 'nak' as const });
-  return {
-    address: 0,
-    handleSetupPacket: nak,
-    handleDataOut: nak,
-    handleDataIn: nak,
-    onReset: () => {},
-  };
-}
 
 function hostWithDevice() {
   const rp2040 = new RP2040(new MockClock());
