@@ -1,7 +1,7 @@
 // 전송 시퀀스(트리거부터 완료·중단까지)의 수명 규칙을 버스 경계에서 고정한다.
 // 대상: 길이 0, 중단, 전송 알람과 TREQ 변경, CHAN_ABORT·MULTI_CHAN_TRIGGER·FIFO_LEVELS 레지스터, 리셋과 IRQ_QUIET.
 // 가상 시계(MockClock)로 진행해 결정적이다. 규칙은 docs/design/16-dma-sequence.md에 있다.
-// 경계: 채널 체이닝과 인터럽트 레지스터는 dma.spec.ts, sniffer는 dma-sniffer.spec.ts에 둔다.
+// 경계: 채널 체이닝과 인터럽트 레지스터는 dma.spec.ts, sniffer는 dma-sniffer-bus.spec.ts에 둔다.
 // 모듈 경계(가짜 moveOne·nextDelay)에서 보는 같은 규칙은 src/dma-sequence.spec.ts에 있다.
 import { describe, expect, it } from 'vitest';
 import {

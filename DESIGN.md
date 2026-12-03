@@ -32,3 +32,4 @@
 | [USB 장치 엔드포인트 버퍼](docs/design/21-usb-device-endpoint.md)   | `UsbDeviceEndpoint`의 버퍼 선택·RESET_SEL, IN·OUT 전송 규칙, 끝난 버퍼 통지(BUFF_STATUS·BUFF_CPU_SHOULD_HANDLE), 인터럽트 빈도, LAST_BUFF와 TRANS_COMPLETE, 시간 모델, 가정과 범위 밖 위반. |
 | [PIO FIFO 쌍](docs/design/22-pio-fifo.md)                           | `PioFifoPair`의 TX·RX FIFO와 FJOIN, DREQ 갱신, 인터럽트 알림 조건, FDEBUG 비트와 멈춤 래치, 호출 계약, 가정.                                                                                |
 | [USB 호스트 엔진](docs/design/23-usb-host-engine.md)                | `UsbHostEngine`의 호출 계약과 컨트롤러 알림, SETUP·IN·OUT 규칙, 컨트롤 전송 상태와 데이터 토글, SOF와 인터럽트 엔드포인트 폴링, 가정과 한계.                                                |
+| [DMA sniffer](docs/design/24-dma-sniffer.md)                        | `DMASniffer`의 호출 계약, CALC별 누산 규칙, OUT_REV·OUT_INV 읽기 변환, BSWAP, 가정과 검증.                                                                                                  |

@@ -9,7 +9,7 @@ DMA 채널 하나의 전송 시퀀스(트리거부터 완료·중단까지)가 �
 | 남은 전송 수, 전송 알람, BUSY, 시작·다시 예약·중단·리셋   | `DMASequence`                                              |
 | 완료 순서(BUSY 해제, onComplete 호출)                     | `DMASequence`                                              |
 | 레지스터 저장, CTRL에서 뽑은 값(TREQ, CHAIN_TO, 링, 크기) | `RPDMAChannel`                                             |
-| 데이터 한 번 이동(주소 증가, 링, BSWAP, sniffer 입력)     | `RPDMAChannel.moveOne()`                                   |
+| 데이터 한 번 이동(주소 증가, 링, BSWAP, sniffer 입력)     | `RPDMAChannel.moveOne()`([DMA sniffer](24-dma-sniffer.md)) |
 | 버스 오류 판정, 오류 비트, 오류 인터럽트                  | `RPDMAChannel.moveOne()`([DMA 페이싱](18-dma-pacing.md))   |
 | 다음 전송까지의 시간(DREQ 레벨, 페이싱 타이머, Permanent) | `RPDMAChannel.nextDelay()`                                 |
 | 완료 인터럽트와 CHAIN_TO 채널 시작                        | `RPDMAChannel.complete()`                                  |
