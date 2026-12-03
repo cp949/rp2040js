@@ -1,6 +1,6 @@
 // i2c 시험이 함께 쓰는 레지스터 주소, 비트 마스크와 I2C0 구성 보조 함수.
-// 값은 RP2040 데이터시트 I2C 장의 레지스터 표를 따른다. 시험 전용이라 `src`의 공개 진입점에서 내보내지 않는다.
-import { MockClock } from '../src/clock/mock-clock.js';
+// 값은 RP2040 데이터시트 I2C 장의 레지스터 표를 따른다. NVIC 주소(NVIC_ISPR, NVIC_ICPR)와 원자적 별칭 오프셋(ATOMIC_CLEAR, §2.1.2)은 예외다.
+// 시험 전용이라 `src`의 공개 진입점에서 내보내지 않는다.
 import { IRQ } from '../src/irq.js';
 import { RP2040 } from '../src/rp2040.js';
 
@@ -30,15 +30,6 @@ export const R_GEN_CALL = 1 << 11;
 export const CMD_READ = 1 << 8;
 export const CMD_STOP = 1 << 9;
 export const TX_EMPTY_CTRL = 1 << 8;
-
-/** 주소에 ACK하고 읽기마다 0x42를 돌려주는 I2C0을 만든다. */
-export function createReader() {
-  const rp2040 = new RP2040(new MockClock());
-  const i2c = rp2040.i2c[0];
-  i2c.onConnect = () => i2c.completeConnect(true);
-  i2c.onReadByte = () => i2c.completeRead(0x42);
-  return rp2040;
-}
 
 /** NVIC pending은 래치다. ICPR로 지운 뒤에도 pending이면 I2C0_IRQ 라인이 high다. */
 export function irqLineHigh(rp2040: RP2040) {

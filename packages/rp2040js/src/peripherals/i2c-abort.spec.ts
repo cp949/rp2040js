@@ -31,7 +31,6 @@ import {
   IC_RXFLR,
 } from '../../test-utils/i2c-test-utils.js';
 import { MockClock } from '../clock/mock-clock.js';
-import {} from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 
 // §4.3.10.4, IC_ENABLE ABORT: 현재 전송을 마친 뒤 STOP을 내고 TX FIFO를 비운다.

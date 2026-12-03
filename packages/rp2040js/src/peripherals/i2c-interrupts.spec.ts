@@ -1,5 +1,6 @@
-// I2C 인터럽트와 상태 비트를 RP2040 버스로 확인한다: IC_INTR_MASK, raw 인터럽트 자동 갱신, ACTIVITY, 인터럽트 레지스터 쓰기 규칙, DMA 요청(DREQ).
-// 근거: 데이터시트 표 483(IC_INTR_MASK, 리셋값 0x8ff), 표 484(IC_RAW_INTR_STAT).
+// I2C 인터럽트와 상태 비트를 RP2040 버스로 확인한다: IC_INTR_MASK, raw 인터럽트 자동 갱신, ACTIVITY, DMA 요청(DREQ),
+// 인터럽트 레지스터 쓰기 규칙, IC_ACK_GENERAL_CALL·IC_CLR_RESTART_DET.
+// 근거: 데이터시트 표 483(IC_INTR_MASK, 리셋값 0x8ff), 표 484(IC_RAW_INTR_STAT), 표 497·511, §4.3.17의 DMA 표.
 import { describe, expect, it } from 'vitest';
 import {
   I2C0_BASE,
@@ -27,7 +28,6 @@ import {
   CMD_READ,
   CMD_STOP,
   TX_EMPTY_CTRL,
-  createReader,
   irqLineHigh,
   IC_CLR_INTR,
   IC_CLR_ACTIVITY,
@@ -37,6 +37,15 @@ import {
 import { MockClock } from '../clock/mock-clock.js';
 import { RP2040 } from '../rp2040.js';
 import { DREQChannel } from './dma.js';
+
+/** 주소에 ACK하고 읽기마다 0x42를 돌려주는 I2C0을 만든다. */
+function createReader() {
+  const rp2040 = new RP2040(new MockClock());
+  const i2c = rp2040.i2c[0];
+  i2c.onConnect = () => i2c.completeConnect(true);
+  i2c.onReadByte = () => i2c.completeRead(0x42);
+  return rp2040;
+}
 
 describe('RPI2C: IC_INTR_MASK 리셋값', () => {
   it('생성 직후와 reset() 뒤 IC_INTR_MASK는 0x8ff다', () => {

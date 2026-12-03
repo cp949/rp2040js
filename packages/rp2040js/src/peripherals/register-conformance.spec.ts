@@ -181,7 +181,7 @@ const blocks: BlockCase[] = [
     block: 'I2C0 (표 482·497~513)',
     base: 0x40044000,
     registers: [
-      // TX_CMD_BLOCK[2], ABORT[1], ENABLE[0]. ABORT는 ENABLE이 켜져 있을 때만 받는다(i2c.spec.ts)
+      // TX_CMD_BLOCK[2], ABORT[1], ENABLE[0]. ABORT는 ENABLE이 켜져 있을 때만 받는다(i2c-abort.spec.ts)
       { name: 'IC_ENABLE', offset: 0x6c, mask: 0x5 },
       { name: 'IC_ACK_GENERAL_CALL', offset: 0x98, reset: 0x1, mask: 0x1 },
       { name: 'IC_CLR_RESTART_DET', offset: 0xa8, access: 'ro' },
