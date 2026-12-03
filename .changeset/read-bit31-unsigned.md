@@ -13,3 +13,4 @@ bit 31이 켜지면 음수로 읽히던 레지스터를 부호 없는 값으로 
 - SIO: `SPINLOCK31`, `SPINLOCK_ST`.
 - NVIC·PPB: `ICSR`(NMIPENDSET), `NVIC_IPR0`~`NVIC_IPR7`.
 - 동작 변경: PIO `IRQ_FORCE`는 하위 8비트만 저장한다. 이전에는 상위 비트가 `IRQ`에 남아 `IRQ`가 -1로 읽혔다.
+- 별칭 쓰기(XOR·SET·CLR): `atomicUpdate`가 결과를 부호 없는 값으로 돌려준다. 쓴 값을 그대로 저장하는 `PWM CHn_CC`, `PIO SMx_PINCTRL`·`INPUT_SYNC_BYPASS`, `CLOCKS CLK_*_DIV`가 별칭 쓰기로 bit 31이 서면 음수로 읽혔다.

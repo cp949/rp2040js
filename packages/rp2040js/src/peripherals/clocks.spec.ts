@@ -823,3 +823,12 @@ describe('클록 트리: clk_rtc', () => {
     expect(new RP2040(new MockClock()).readUint32(CLK_RTC_SELECTED)).toEqual(1);
   });
 });
+
+describe('RPClocks: 원자적 별칭 쓰기 결과가 비트 31을 켜도 부호 없는 값으로 읽는다', () => {
+  it('CLK_SYS_DIV에 XOR 별칭으로 INT의 최상위 비트를 쓰면 부호 없이 읽는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(CLK_SYS_DIV, 0x100);
+    rp2040.writeUint32(CLK_SYS_DIV | 0x1000, 0x80000000);
+    expect(rp2040.readUint32(CLK_SYS_DIV)).toBe(0x80000100);
+  });
+});

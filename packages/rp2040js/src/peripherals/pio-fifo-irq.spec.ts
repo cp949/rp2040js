@@ -580,3 +580,24 @@ describe('PIO: 비트 31이 서도 부호 없는 값으로 읽는다', () => {
     expect(rp2040.readUint32(PIO_IRQ_FLAGS)).toBe(0xff);
   });
 });
+
+describe('PIO: 원자적 별칭 쓰기 결과가 비트 31을 켜도 부호 없는 값으로 읽는다', () => {
+  const PIO0_BASE = 0x50200000;
+  const INPUT_SYNC_BYPASS = PIO0_BASE + 0x38;
+  const SM0_PINCTRL_ADDR = PIO0_BASE + 0xdc;
+  const ATOMIC_XOR = 0x1000;
+  const ATOMIC_SET = 0x2000;
+
+  it('SM0_PINCTRL에 XOR 별칭으로 SIDESET_COUNT 상위 비트를 쓰면 부호 없이 읽는다', () => {
+    const rp2040 = new RP2040(new SimulationClock());
+    rp2040.writeUint32(SM0_PINCTRL_ADDR, 0);
+    rp2040.writeUint32(SM0_PINCTRL_ADDR | ATOMIC_XOR, 0x80000000);
+    expect(rp2040.readUint32(SM0_PINCTRL_ADDR)).toBe(0x80000000);
+  });
+
+  it('INPUT_SYNC_BYPASS에 SET 별칭으로 bit 31을 쓰면 부호 없이 읽는다', () => {
+    const rp2040 = new RP2040(new SimulationClock());
+    rp2040.writeUint32(INPUT_SYNC_BYPASS | ATOMIC_SET, 0x80000000);
+    expect(rp2040.readUint32(INPUT_SYNC_BYPASS)).toBe(0x80000000);
+  });
+});

@@ -924,3 +924,14 @@ describe('RPPWM: 인터럽트 레지스터와 IRQ 라인', () => {
     expect([PWM_INTR, PWM_INTE, PWM_INTF].map((reg) => rp2040.readUint32(reg))).toEqual([0, 0, 0]);
   });
 });
+
+describe('RPPWM: 원자적 별칭 쓰기 결과가 비트 31을 켜도 부호 없는 값으로 읽는다', () => {
+  it.each([
+    { alias: 'XOR', bits: ATOMIC_XOR },
+    { alias: 'SET', bits: ATOMIC_SET },
+  ])('CH0_CC에 $alias 별칭으로 0x80000000을 쓰면 0x80000000으로 읽는다', ({ bits }) => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(CH0_CC | bits, 0x80000000);
+    expect(rp2040.readUint32(CH0_CC)).toBe(0x80000000);
+  });
+});
