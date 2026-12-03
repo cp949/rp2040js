@@ -1,147 +1,49 @@
 // RTC 알람을 RP2040 버스로 확인한다. 공개 API만 쓴다.
 // 레지스터는 데이터시트 §4.8.3(인터럽트), §4.8.5.4(알람 설정), 표 573~585를 따른다.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  CLKDIV_M1,
+  SETUP_0,
+  SETUP_1,
+  CTRL,
+  IRQ_SETUP_0,
+  IRQ_SETUP_1,
+  RTC_1,
+  RTC_0,
+  INTR,
+  INTE,
+  INTF,
+  INTS,
+  ATOMIC_SET,
+  ATOMIC_CLEAR,
+  CTRL_ENABLE,
+  CTRL_ACTIVE,
+  CTRL_LOAD,
+  CTRL_FORCE_NOTLEAPYEAR,
+  CLK_RTC_CTRL,
+  CLK_RTC_DIV,
+  CLK_RTC_ENABLE,
+  CLK_RTC_KILL,
+  CLK_RTC_AUXSRC_XOSC,
+  RESETS_RESET,
+  RESET_BIT_RTC,
+  SDK_CLKDIV_M1,
+  MATCH_ACTIVE,
+  MATCH_ENA,
+  NVIC_ISER,
+  setDateTime,
+  readDateTime,
+  setAlarm,
+  START,
+  createRP2040,
+  rtcPending,
+  rtcLineHigh,
+} from '../../test-utils/rtc-test-utils.js';
 import { MockClock } from '../clock/mock-clock.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { Simulator } from '../simulator.js';
 import { opcodeNOP, opcodeWFI } from '../utils/assembler.js';
-
-const RTC_BASE = 0x4005c000;
-const CLKDIV_M1 = RTC_BASE + 0x00;
-const SETUP_0 = RTC_BASE + 0x04;
-const SETUP_1 = RTC_BASE + 0x08;
-const CTRL = RTC_BASE + 0x0c;
-const IRQ_SETUP_0 = RTC_BASE + 0x10;
-const IRQ_SETUP_1 = RTC_BASE + 0x14;
-const RTC_1 = RTC_BASE + 0x18;
-const RTC_0 = RTC_BASE + 0x1c;
-const INTR = RTC_BASE + 0x20;
-const INTE = RTC_BASE + 0x24;
-const INTF = RTC_BASE + 0x28;
-const INTS = RTC_BASE + 0x2c;
-
-const ATOMIC_SET = 0x2000;
-const ATOMIC_CLEAR = 0x3000;
-
-const CTRL_ENABLE = 1 << 0;
-const CTRL_ACTIVE = 1 << 1;
-const CTRL_LOAD = 1 << 4;
-const CTRL_FORCE_NOTLEAPYEAR = 1 << 8;
-
-const CLOCKS_BASE = 0x40008000;
-const CLK_RTC_CTRL = CLOCKS_BASE + 0x6c;
-const CLK_RTC_DIV = CLOCKS_BASE + 0x70;
-const CLK_RTC_ENABLE = 1 << 11;
-const CLK_RTC_KILL = 1 << 10;
-const CLK_RTC_AUXSRC_XOSC = 0x3 << 5;
-
-const RESETS_RESET = 0x4000c000;
-const RESET_BIT_RTC = 1 << 15;
-
-// pico-sdk rtc_init()가 쓰는 값이다. clk_rtc 46875 Hz를 1 Hz로 나눈다(§4.8.4).
-// SDK의 clocks_init()는 clk_rtc를 PLL_USB 48 MHz / 1024로 맞춘다.
-const SDK_CLKDIV_M1 = 46874;
-
-// IRQ_SETUP_0 (표 578)
-const MATCH_ACTIVE = 1 << 29;
-const MATCH_ENA = 1 << 28;
-const YEAR_ENA = 1 << 26;
-const MONTH_ENA = 1 << 25;
-const DAY_ENA = 1 << 24;
-// IRQ_SETUP_1 (표 579)
-const DOTW_ENA = 1 << 31;
-const HOUR_ENA = 1 << 30;
-const MIN_ENA = 1 << 29;
-const SEC_ENA = 1 << 28;
-
-const NVIC_ISER = 0xe000e100;
-
-interface DateTime {
-  year: number;
-  month: number;
-  day: number;
-  dotw: number;
-  hour: number;
-  min: number;
-  sec: number;
-}
-
-// SDK의 rtc_set_datetime과 같은 순서로 시각을 쓴다(표 574~576 필드 배치).
-function setDateTime(rp2040: RP2040, t: DateTime) {
-  rp2040.writeUint32(CLKDIV_M1, SDK_CLKDIV_M1);
-  rp2040.writeUint32(CTRL, 0);
-  rp2040.writeUint32(SETUP_0, (t.year << 12) | (t.month << 8) | t.day);
-  rp2040.writeUint32(SETUP_1, (t.dotw << 24) | (t.hour << 16) | (t.min << 8) | t.sec);
-  rp2040.writeUint32(CTRL, CTRL_LOAD);
-  rp2040.writeUint32(CTRL, CTRL_ENABLE);
-}
-
-function readDateTime(rp2040: RP2040): DateTime {
-  // RTC_0을 먼저 읽는다(표 581).
-  const rtc0 = rp2040.readUint32(RTC_0);
-  const rtc1 = rp2040.readUint32(RTC_1);
-  return {
-    year: (rtc1 >> 12) & 0xfff,
-    month: (rtc1 >> 8) & 0xf,
-    day: rtc1 & 0x1f,
-    dotw: (rtc0 >> 24) & 0x7,
-    hour: (rtc0 >> 16) & 0x1f,
-    min: (rtc0 >> 8) & 0x3f,
-    sec: rtc0 & 0x3f,
-  };
-}
-
-// SDK의 rtc_set_alarm과 같은 순서로 알람을 쓰고 켠다. -1인 필드는 매칭에 쓰지 않는다.
-function setAlarm(rp2040: RP2040, t: Partial<Record<keyof DateTime, number>>) {
-  const field = (value: number | undefined) => (value === undefined || value < 0 ? 0 : value);
-  const enabled = (value: number | undefined, bit: number) =>
-    value === undefined || value < 0 ? 0 : bit;
-  rp2040.writeUint32(
-    IRQ_SETUP_0,
-    (field(t.year) << 12) |
-      (field(t.month) << 8) |
-      field(t.day) |
-      enabled(t.year, YEAR_ENA) |
-      enabled(t.month, MONTH_ENA) |
-      enabled(t.day, DAY_ENA),
-  );
-  rp2040.writeUint32(
-    IRQ_SETUP_1,
-    (field(t.dotw) << 24) |
-      (field(t.hour) << 16) |
-      (field(t.min) << 8) |
-      field(t.sec) |
-      enabled(t.dotw, DOTW_ENA) |
-      enabled(t.hour, HOUR_ENA) |
-      enabled(t.min, MIN_ENA) |
-      enabled(t.sec, SEC_ENA),
-  );
-  rp2040.writeUint32(INTE, 1);
-  rp2040.writeUint32(IRQ_SETUP_0 + ATOMIC_SET, MATCH_ENA);
-}
-
-const START: DateTime = { year: 2021, month: 1, day: 1, dotw: 5, hour: 12, min: 0, sec: 0 };
-
-function createRP2040() {
-  const clock = new MockClock();
-  const rp2040 = new RP2040(clock);
-  return { clock, rp2040 };
-}
-
-function rtcPending(rp2040: RP2040) {
-  return (rp2040.core.nvic.pending & (1 << IRQ.RTC)) !== 0;
-}
-
-/**
- * RTC_IRQ 라인이 high인지 본다. NVIC pending은 래치라 라인이 내려가도 남는다.
- * ICPR은 라인이 high인 IRQ의 pending을 지우지 않으므로, ICPR 뒤에도 pending이면 라인이 high다.
- * 부작용: 라인이 low이면 pending을 지운다.
- */
-function rtcLineHigh(rp2040: RP2040) {
-  rp2040.writeUint32(0xe000e280, 1 << IRQ.RTC); // NVIC_ICPR
-  return rtcPending(rp2040);
-}
 
 describe('RTC: 알람 레지스터', () => {
   it('리셋 직후 IRQ_SETUP_0·IRQ_SETUP_1·INTR·INTE·INTF·INTS는 0이다', () => {
