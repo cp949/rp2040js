@@ -119,11 +119,11 @@ function setup(machines: ReturnType<typeof createMachine>[] = [createMachine()],
 }
 
 describe('PioCycleDriver: advance()', () => {
-  it('지난 시각만큼 사이클을 진행하고 켜진 머신은 틱마다 한 사이클을 실행한다', () => {
+  it('지난 시각만큼 사이클을 진행하고(WFI처럼 크게 건너뛰어도) 켜진 머신은 틱마다 한 사이클을 실행하며 onStepped는 한 번 부른다', () => {
     const { clock, driver, machines, state } = setup();
-    clock.nanos = 10 * CYCLE_NS;
+    clock.nanos = 1000 * CYCLE_NS;
     driver.advance();
-    expect(machines[0].steps).toBe(10);
+    expect(machines[0].steps).toBe(1000);
     expect(state.stepped).toBe(1);
   });
 
@@ -136,7 +136,21 @@ describe('PioCycleDriver: advance()', () => {
     expect(state.stepped).toBe(1);
   });
 
-  it('꺼진 머신도 분주기는 돌지만 실행하지 않고, 켜면 이어서 쓴다', () => {
+  it('꺼진 머신은 분주기가 틱을 내도 실행하지 않는다', () => {
+    // 분주비 1이라 켜져 있었다면 3사이클에 3번 실행한다.
+    const off = createMachine(1, false);
+    const { clock, driver } = setup([off]);
+    clock.nanos = 3 * CYCLE_NS;
+    driver.advance();
+    expect(off.steps).toBe(0);
+    off.enabled = true;
+    clock.nanos = 4 * CYCLE_NS;
+    driver.advance();
+    expect(off.steps).toBe(1);
+  });
+
+  it('꺼진 머신도 분주기는 돌고, 켜면 쌓인 누산값을 이어서 쓴다', () => {
+    // 분주비 4: 꺼진 2사이클 동안 누산값이 절반 쌓이고, 켠 뒤 2사이클에 첫 틱이 나온다.
     const off = createMachine(1, false);
     off.divider.write(4 << 16);
     const { clock, driver } = setup([off]);
@@ -165,14 +179,6 @@ describe('PioCycleDriver: advance()', () => {
     clock.nanos = 10 * CYCLE_NS;
     driver.advance();
     expect(state.stepped).toBe(0);
-  });
-
-  it('시계가 한 번에 크게 건너뛰어도(WFI) 지난 사이클을 모두 실행하고 onStepped는 한 번 부른다', () => {
-    const { clock, driver, machines, state } = setup();
-    clock.nanos = 1000 * CYCLE_NS;
-    driver.advance();
-    expect(machines[0].steps).toBe(1000);
-    expect(state.stepped).toBe(1);
   });
 
   it('clk_sys 주파수가 0 이하이면 진행하지 않고 기준 시각만 옮긴다', () => {
@@ -226,8 +232,8 @@ describe('PioCycleDriver: schedule()와 알람', () => {
     expect(machine.steps).toBe(5);
   });
 
-  it('시각 계산만 쓰는 advance()는 경계에 못 미치면 진행하지 않는다', () => {
-    const machine = createMachine(5);
+  it('시각만 쓰는 advance()는 경계에 못 미친 마지막 사이클을 실행하지 않는다', () => {
+    const machine = createMachine();
     const { driver, clock } = setup([machine]);
     clock.nanos = 5 * CYCLE_NS - 1;
     driver.advance();
@@ -245,12 +251,14 @@ describe('PioCycleDriver: schedule()와 알람', () => {
   it('cancel()은 알람을 취소하지만 사이클 기준은 그대로 둔다', () => {
     const machine = createMachine(5);
     const { driver, clock } = setup([machine]);
+    clock.nanos = 3 * CYCLE_NS;
     driver.schedule();
     driver.cancel();
     expect(clock.scheduled).toBeNull();
-    clock.nanos = 4 * CYCLE_NS;
+    // 기준 시각이 0이라 7사이클이 모두 실행된다. reset()이었다면 기준이 3사이클로 옮겨져 4가 된다.
+    clock.nanos = 7 * CYCLE_NS;
     driver.advance();
-    expect(machine.steps).toBe(4);
+    expect(machine.steps).toBe(7);
   });
 });
 
