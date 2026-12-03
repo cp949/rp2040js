@@ -121,12 +121,13 @@ describe('PIO', () => {
   });
 });
 
+const SM1_EXECCTRL = 0x502000e4;
+const SM1_INSTR = 0x502000f0;
+const SM1_PINCTRL = 0x502000f4;
+const OUT_STICKY = 1 << 17;
+
 // 표 391 EXECCTRL: OUT_STICKY(17), INLINE_OUT_EN(18), OUT_EN_SEL(23:19)와 §3.5.6.1 출력 우선순위
 describe('PIO: OUT_STICKY·INLINE_OUT_EN·OUT_EN_SEL', () => {
-  const SM1_EXECCTRL = 0x502000e4;
-  const SM1_INSTR = 0x502000f0;
-  const SM1_PINCTRL = 0x502000f4;
-  const OUT_STICKY = 1 << 17;
   const INLINE_OUT_EN = 1 << 18;
   const OUT_EN_SEL_SHIFT = 19;
   const SM1_RESTART = 1 << 5;
@@ -455,7 +456,6 @@ describe('PIO: SMx_INSTR 주입이 바꾼 핀 알림', () => {
 
   it('sticky가 가린 쓰기는 GPIO 출력에 나가지 않고, 거두면 이후 쓰기가 바로 반영된다', () => {
     const { rp2040, states } = createPio();
-    const OUT_STICKY = 1 << 17;
     // SM1이 sticky로 GPIO3을 high로 잡고 있고 SM0이 low를 쓴다
     rp2040.writeUint32(0x502000f4, (1 << SET_COUNT_SHIFT) | (3 << SET_COUNT_BASE));
     rp2040.writeUint32(0x502000e4, (0x1f << 12) | OUT_STICKY);
@@ -475,8 +475,6 @@ describe('PIO: SMx_INSTR 주입이 바꾼 핀 알림', () => {
 
 // CTRL.SM_RESTART가 sticky를 거두면 다른 sticky 상태 머신의 쓰기가 드러난 핀을 바로 알린다.
 describe('PIO: SM_RESTART가 sticky를 거둘 때 핀 알림', () => {
-  const OUT_STICKY = 1 << 17;
-  const SM0_EXECCTRL_ADDR = 0x502000cc;
   const SM2_EXECCTRL_ADDR = 0x502000fc;
   const SM2_PINCTRL_ADDR = 0x5020010c;
   const SM2_RESTART = 1 << 6;
@@ -488,7 +486,7 @@ describe('PIO: SM_RESTART가 sticky를 거둘 때 핀 알림', () => {
     }
     rp2040.writeUint32(SM0_PINCTRL, 4 << SET_COUNT_SHIFT);
     rp2040.writeUint32(SM2_PINCTRL_ADDR, 4 << SET_COUNT_SHIFT);
-    rp2040.writeUint32(SM0_EXECCTRL_ADDR, (0x1f << 12) | OUT_STICKY);
+    rp2040.writeUint32(SM0_EXECCTRL, (0x1f << 12) | OUT_STICKY);
     rp2040.writeUint32(SM2_EXECCTRL_ADDR, (0x1f << 12) | OUT_STICKY);
     rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINDIRS, 0b1111));
     rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0b1111));
@@ -507,19 +505,14 @@ describe('PIO: SM_RESTART가 sticky를 거둘 때 핀 알림', () => {
   });
 });
 
-// 핀 래치와 OUT_STICKY 창의 경계 동작을 고정한다. 핀 출력 module을 분리할 때 바뀌지 않아야 하는 규칙이다.
+// 사이드셋은 sticky가 되지 않고, GPIO31을 넘는 sticky 창도 유지된다.
 describe('PIO: 핀 래치와 OUT_STICKY 창의 경계', () => {
-  const SM0_PINCTRL_ADDR = 0x502000dc;
-  const SM1_EXECCTRL = 0x502000e4;
-  const SM1_INSTR = 0x502000f0;
-  const SM1_PINCTRL = 0x502000f4;
-  const OUT_STICKY = 1 << 17;
   const SIDESET_COUNT_SHIFT = 29;
   const NOP_SIDE_1 = 0xb042; // MOV Y, Y side 1 (SIDESET_COUNT 1, 선택 사이드셋 아님)
 
   it('OUT_STICKY가 켜진 상태 머신의 사이드셋 쓰기는 sticky가 되지 않는다', () => {
     const rp2040 = new RP2040();
-    rp2040.writeUint32(SM0_PINCTRL_ADDR, 1 << SET_COUNT_SHIFT);
+    rp2040.writeUint32(SM0_PINCTRL, 1 << SET_COUNT_SHIFT);
     rp2040.writeUint32(SM1_PINCTRL, 1 << SIDESET_COUNT_SHIFT);
     rp2040.writeUint32(SM1_EXECCTRL, (0x1f << 12) | OUT_STICKY);
     rp2040.writeUint32(SM1_INSTR, NOP_SIDE_1);
@@ -533,7 +526,7 @@ describe('PIO: 핀 래치와 OUT_STICKY 창의 경계', () => {
     const rp2040 = new RP2040();
     // SM1: GPIO30~GPIO1 네 핀(GPIO30·31은 없는 핀), SM0: GPIO0~3 네 핀
     rp2040.writeUint32(SM1_PINCTRL, (4 << SET_COUNT_SHIFT) | (30 << SET_COUNT_BASE));
-    rp2040.writeUint32(SM0_PINCTRL_ADDR, 4 << SET_COUNT_SHIFT);
+    rp2040.writeUint32(SM0_PINCTRL, 4 << SET_COUNT_SHIFT);
     rp2040.writeUint32(SM1_EXECCTRL, (0x1f << 12) | OUT_STICKY);
     rp2040.writeUint32(SM1_INSTR, pioSET(PIO_DEST_PINS, 0b1111));
     rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0));
