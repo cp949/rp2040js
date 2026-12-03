@@ -23,9 +23,9 @@ const RTC_ACTIVE_BITS = 0x2;
 const RTC_LOAD_BITS = 0x10;
 const RTC_FORCE_NOTLEAPYEAR_BITS = 0x100;
 
-// clk_rtc 주파수(Hz). 클록 트리에 clk_rtc가 없어 pico-sdk clocks_init()가 맞추는 값(XOSC 12 MHz / 256)으로 고정한다(가정).
-// 1초 틱 주기는 (CLKDIV_M1 + 1) / CLK_RTC_HZ초다(§4.8.4).
-const CLK_RTC_HZ = 46875;
+// 1초 틱 주기는 (CLKDIV_M1 + 1) / clk_rtc초다(§4.8.4). clk_rtc는 클록 트리(`clocks.frequency('rtc')`)에서 읽는다.
+// RTC_ACTIVE는 RTC_ENABLE 쓰기가 clk_rtc 영역에 닿는 시간(clk_rtc 2주기, §4.8.4)만큼 늦게 따른다.
+const ACTIVE_DELAY_CLK_RTC_CYCLES = 2;
 
 // IRQ_SETUP_0(표 578). MATCH_ACTIVE(29)는 읽기 전용이라 저장하지 않는다.
 const IRQ_SETUP_0_MATCH_ACTIVE = 1 << 29;
@@ -119,6 +119,16 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
    */
   private dotwOffset = 0;
 
+  /** 마지막으로 반영한 clk_rtc(Hz). 클록이 바뀌면 이전 값으로 틱을 합친 뒤에 바꾼다. */
+  private clkRtcHz: number;
+
+  /** RTC_ENABLE이 마지막으로 바뀐 가상 시각과 그때의 RTC_ACTIVE. 지연 동안 RTC_ACTIVE는 이전 값이다. */
+  private activeChangedAt = -Infinity;
+  private activeBefore = false;
+
+  /** RTC_0을 읽을 때 래치한 RTC_1 값. RTC_0을 읽은 적이 없으면 null이다. */
+  private latchedRtc1: number | null = null;
+
   private irqSetup0 = 0;
   private irqSetup1 = 0;
   /** raw는 래치가 아니라 알람 일치 수준이다. updateAlarm이 일치 여부를 assign으로 반영한다. */
@@ -134,6 +144,13 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
       clear: [],
     });
     this.alarm = rp2040.clock.createAlarm(() => this.updateAlarm());
+    this.clkRtcHz = rp2040.clocks.frequency('rtc');
+    rp2040.clocks.onChange('rtc', (hz) => {
+      // 이미 센 틱은 이전 clk_rtc로 합친 뒤에 새 값으로 센다
+      this.sync();
+      this.clkRtcHz = hz;
+      this.updateAlarm();
+    });
   }
 
   /**
@@ -149,7 +166,22 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
     this.setBaseline({ year: 0, month: 0, day: 0, hour: 0, min: 0, sec: 0 }, 0);
     this.irqSetup0 = 0;
     this.irqSetup1 = 0;
+    this.clkRtcHz = this.rp2040.clocks.frequency('rtc');
+    this.activeChangedAt = -Infinity;
+    this.activeBefore = false;
+    this.latchedRtc1 = null;
     this.interrupts.reset();
+  }
+
+  /**
+   * RTC_ACTIVE 값. RTC_ENABLE이 바뀐 뒤 clk_rtc 2주기가 지나야 새 값을 따른다.
+   * 가정: 데이터시트는 쓰기가 2 clk_rtc 주기 늦게 닿는다고만 쓴다. 시각을 세는 시작은 쓴 시각으로 두고 RTC_ACTIVE만 늦춘다.
+   */
+  private get active() {
+    const delay = (ACTIVE_DELAY_CLK_RTC_CYCLES * 1e9) / this.clkRtcHz;
+    return this.rp2040.clock.nanos - this.activeChangedAt >= delay
+      ? this.enabled
+      : this.activeBefore;
   }
 
   private get enabled() {
@@ -162,7 +194,7 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
 
   /** 1초 틱의 가상 시계 길이(ns). */
   private get tickNanos() {
-    return ((this.clkdivM1 + 1) * 1e9) / CLK_RTC_HZ;
+    return ((this.clkdivM1 + 1) * 1e9) / this.clkRtcHz;
   }
 
   /** 기준점 뒤에 지난 틱 수. RTC_ENABLE이 꺼져 있으면 시각이 멈춘다(§4.8.4). */
@@ -229,6 +261,17 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
         sec: (setup1 >> SETUP_1_SEC_SHIFT) & SETUP_1_SEC_MASK,
       },
       (setup1 >> SETUP_1_DOTW_SHIFT) & SETUP_1_DOTW_MASK,
+    );
+  }
+
+  /** 지금의 RTC_1(연·월·일) 값 */
+  private get currentRtc1() {
+    const date = this.nowFields;
+    return (
+      (((date.year & RTC_0_YEAR_MASK) << RTC_0_YEAR_SHIFT) |
+        ((date.month & RTC_0_MONTH_MASK) << RTC_0_MONTH_SHIFT) |
+        ((date.day & RTC_0_DAY_MASK) << RTC_0_DAY_SHIFT)) >>>
+      0
     );
   }
 
@@ -378,24 +421,18 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
       case RTC_SETUP1:
         return this.setup1;
       case RTC_CTRL:
-        // RTC_ACTIVE는 RTC_ENABLE이 clk_rtc 영역에 닿은 뒤에 켜진다(§4.8.4). 지연 없이 바로 따른다고 가정한다.
-        return this.ctrl | (this.enabled ? RTC_ACTIVE_BITS : 0);
+        return this.ctrl | (this.active ? RTC_ACTIVE_BITS : 0);
       case IRQ_SETUP_0:
         // MATCH_ACTIVE는 MATCH_ENA가 clk_rtc 영역에 닿은 뒤에 켜진다(§4.8.4). 지연 없이 바로 따른다고 가정한다.
         return this.irqSetup0 | (this.matchEnabled ? IRQ_SETUP_0_MATCH_ACTIVE : 0);
       case IRQ_SETUP_1:
         return this.irqSetup1;
-      case RTC_RTC1: {
-        const date = this.nowFields;
-        return (
-          (((date.year & RTC_0_YEAR_MASK) << RTC_0_YEAR_SHIFT) |
-            ((date.month & RTC_0_MONTH_MASK) << RTC_0_MONTH_SHIFT) |
-            ((date.day & RTC_0_DAY_MASK) << RTC_0_DAY_SHIFT)) >>>
-          0
-        );
-      }
+      case RTC_RTC1:
+        // §4.8.5.3: RTC_0을 읽으면 RTC_1이 래치된다. 다음 RTC_0 읽기까지 그 값을 낸다(가정).
+        return this.latchedRtc1 ?? this.currentRtc1;
       case RTC_RTC0: {
         const date = this.nowFields;
+        this.latchedRtc1 = this.currentRtc1;
         return (
           ((this.dotwAt(this.nowSeconds) & RTC_1_DOTW_MASK) << RTC_1_DOTW_SHIFT) |
           ((date.hour & RTC_1_HOUR_MASK) << RTC_1_HOUR_SHIFT) |
@@ -442,7 +479,12 @@ export class RP2040RTC extends BasePeripheral implements Peripheral {
         }
         // LOAD는 SC 비트라 저장하지 않는다. SDK는 RTC를 끈 채로 LOAD하고(§4.8.5.2), 켠 채로도 할 수 있다.
         const wasEnabled = this.enabled;
+        const wasActive = this.active;
         this.ctrl = value & (RTC_ENABLE_BITS | RTC_FORCE_NOTLEAPYEAR_BITS);
+        if (this.enabled !== wasEnabled) {
+          this.activeBefore = wasActive;
+          this.activeChangedAt = this.rp2040.clock.nanos;
+        }
         if (value & RTC_LOAD_BITS) {
           this.load();
         } else if (!wasEnabled && this.enabled) {

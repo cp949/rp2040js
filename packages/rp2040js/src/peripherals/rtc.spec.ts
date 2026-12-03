@@ -29,7 +29,14 @@ const CTRL_ACTIVE = 1 << 1;
 const CTRL_LOAD = 1 << 4;
 const CTRL_FORCE_NOTLEAPYEAR = 1 << 8;
 
-// pico-sdk rtc_init()가 쓰는 값이다. clk_rtc 46875 Hz(XOSC/256)를 1 Hz로 나눈다(§4.8.4).
+const CLOCKS_BASE = 0x40008000;
+const CLK_RTC_CTRL = CLOCKS_BASE + 0x6c;
+const CLK_RTC_DIV = CLOCKS_BASE + 0x70;
+const CLK_RTC_ENABLE = 1 << 11;
+const CLK_RTC_AUXSRC_XOSC = 0x3 << 5;
+
+// pico-sdk rtc_init()가 쓰는 값이다. clk_rtc 46875 Hz를 1 Hz로 나눈다(§4.8.4).
+// SDK의 clocks_init()는 clk_rtc를 PLL_USB 48 MHz / 1024로 맞춘다.
 const SDK_CLKDIV_M1 = 46874;
 
 // IRQ_SETUP_0 (표 578)
@@ -252,7 +259,7 @@ describe('RTC: 동작 조건과 윤년', () => {
     expect(readDateTime(rp2040)).toMatchObject({ hour: 12, min: 0, sec: 5 });
   });
 
-  it('한 틱은 CLKDIV_M1 + 1을 clk_rtc 46875 Hz로 센 시간이다', () => {
+  it('한 틱은 CLKDIV_M1 + 1을 기본 clk_rtc 46875 Hz로 센 시간이다', () => {
     const { clock, rp2040 } = createRP2040();
     setDateTime(rp2040, START);
     // 9375분주면 한 틱이 0.2초다
@@ -624,5 +631,162 @@ describe('RTC: sleep에서 깨우기', () => {
       // 예외 번호는 16 + 인터럽트 번호다.
       expect(ipsrAfterAlarm).toEqual(16 + IRQ.RTC);
     });
+  });
+});
+
+// §4.8.4: 1 Hz 틱은 clk_rtc를 (CLKDIV_M1 + 1)로 나눈 것이다. clk_rtc는 클록 트리 값을 따른다.
+describe('RTC: clk_rtc', () => {
+  it('clk_rtc가 바뀌면 틱 길이가 바뀐다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, START);
+    // 12 MHz / 512 = 23437.5 Hz라 CLKDIV_M1 46874로는 한 틱이 2초다
+    rp2040.writeUint32(CLK_RTC_DIV, 512 << 8);
+    rp2040.writeUint32(CLK_RTC_CTRL, CLK_RTC_ENABLE | CLK_RTC_AUXSRC_XOSC);
+    clock.advance(1_999_999);
+    expect(readDateTime(rp2040).sec).toBe(0);
+    clock.advance(1);
+    expect(readDateTime(rp2040).sec).toBe(1);
+  });
+
+  it('틱 도중 clk_rtc가 바뀌어도 이미 센 시각은 유지된다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, START);
+    clock.advance(2_500_000);
+    rp2040.writeUint32(CLK_RTC_DIV, 512 << 8);
+    rp2040.writeUint32(CLK_RTC_CTRL, CLK_RTC_ENABLE | CLK_RTC_AUXSRC_XOSC);
+    expect(readDateTime(rp2040).sec).toBe(2);
+    // 마지막 틱(2초)에서 새 틱 길이 2초가 지난 4초에 다음 틱이 온다
+    clock.advance(1_499_999);
+    expect(readDateTime(rp2040).sec).toBe(2);
+    clock.advance(1);
+    expect(readDateTime(rp2040).sec).toBe(3);
+  });
+});
+
+// §4.8.5.3: RTC_0을 읽으면 RTC_1이 래치된다.
+describe('RTC: RTC_0 읽기가 RTC_1을 래치한다', () => {
+  const NEW_YEAR_EVE = { year: 2023, month: 12, day: 31, dotw: 0, hour: 23, min: 59, sec: 58 };
+
+  it('RTC_0을 읽은 뒤 시각이 넘어가도 RTC_1은 읽은 시점의 날짜다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, NEW_YEAR_EVE);
+    expect(rp2040.readUint32(RTC_0) & 0x3f).toBe(58);
+    clock.advance(2_000_000);
+    const rtc1 = rp2040.readUint32(RTC_1);
+    expect({ year: rtc1 >> 12, month: (rtc1 >> 8) & 0xf, day: rtc1 & 0x1f }).toEqual({
+      year: 2023,
+      month: 12,
+      day: 31,
+    });
+  });
+
+  it('RTC_0을 다시 읽으면 RTC_1이 새 값으로 래치된다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, NEW_YEAR_EVE);
+    rp2040.readUint32(RTC_0);
+    clock.advance(2_000_000);
+    expect(readDateTime(rp2040)).toMatchObject({ year: 2024, month: 1, day: 1, sec: 0 });
+  });
+
+  it('RTC_0을 읽기 전에는 RTC_1이 현재 날짜를 낸다', () => {
+    const { rp2040 } = createRP2040();
+    setDateTime(rp2040, NEW_YEAR_EVE);
+    expect(rp2040.readUint32(RTC_1)).toBe((2023 << 12) | (12 << 8) | 31);
+  });
+});
+
+// §4.8.4: 쓰기는 clk_rtc 영역에 2 clk_rtc 주기 늦게 닿는다. RTC_ACTIVE는 그만큼 늦게 ENABLE을 따른다(가정).
+describe('RTC: RTC_ACTIVE 지연', () => {
+  // 46875 Hz의 2주기는 42.67 µs다
+  it('RTC_ENABLE을 켠 뒤 2 clk_rtc 주기가 지나야 RTC_ACTIVE가 선다', () => {
+    const { clock, rp2040 } = createRP2040();
+    rp2040.writeUint32(CTRL, CTRL_ENABLE);
+    expect(rp2040.readUint32(CTRL) & CTRL_ACTIVE).toBe(0);
+    clock.advance(42);
+    expect(rp2040.readUint32(CTRL) & CTRL_ACTIVE).toBe(0);
+    clock.advance(1);
+    expect(rp2040.readUint32(CTRL) & CTRL_ACTIVE).toBe(CTRL_ACTIVE);
+  });
+
+  it('RTC_ENABLE을 끈 뒤 2 clk_rtc 주기가 지나야 RTC_ACTIVE가 내려간다', () => {
+    const { clock, rp2040 } = createRP2040();
+    rp2040.writeUint32(CTRL, CTRL_ENABLE);
+    clock.advance(100);
+    rp2040.writeUint32(CTRL, 0);
+    expect(rp2040.readUint32(CTRL) & CTRL_ACTIVE).toBe(CTRL_ACTIVE);
+    clock.advance(43);
+    expect(rp2040.readUint32(CTRL) & CTRL_ACTIVE).toBe(0);
+  });
+
+  it('clk_rtc가 느리면 지연이 길다', () => {
+    const { clock, rp2040 } = createRP2040();
+    rp2040.writeUint32(CLK_RTC_DIV, 1 << 8);
+    rp2040.writeUint32(CLK_RTC_CTRL, CLK_RTC_ENABLE | CLK_RTC_AUXSRC_XOSC);
+    // 12 MHz의 2주기는 약 167 ns다
+    rp2040.writeUint32(CTRL, CTRL_ENABLE);
+    expect(rp2040.readUint32(CTRL) & CTRL_ACTIVE).toBe(0);
+    clock.advance(1);
+    expect(rp2040.readUint32(CTRL) & CTRL_ACTIVE).toBe(CTRL_ACTIVE);
+  });
+});
+
+// updateAlarm의 방어 코드를 지키는 테스트. 지우면 같은 가상 시각에 알람을 계속 다시 예약해 가상 시계가 멈춘다.
+describe('RTC: 알람 예약 방어', () => {
+  // 가상 시계 알람 예약 횟수를 센다. 같은 가상 시각에 예약이 계속 이어지면 던져서 멈추지 않고 실패하게 한다.
+  function createCountingRP2040() {
+    const clock = new MockClock();
+    const counter = { schedules: 0 };
+    let lastNanos = -1;
+    let sameTimeSchedules = 0;
+    const createAlarm = clock.createAlarm.bind(clock);
+    clock.createAlarm = (callback) => {
+      const alarm = createAlarm(callback);
+      const schedule = alarm.schedule.bind(alarm);
+      alarm.schedule = (deltaNanos) => {
+        counter.schedules++;
+        sameTimeSchedules = clock.nanos === lastNanos ? sameTimeSchedules + 1 : 0;
+        lastNanos = clock.nanos;
+        if (sameTimeSchedules > 1000) {
+          throw new Error('같은 가상 시각에 알람을 계속 다시 예약한다');
+        }
+        return schedule(deltaNanos);
+      };
+      return alarm;
+    };
+    return { clock, counter, rp2040: new RP2040(clock) };
+  }
+
+  it('꺼진 RTC는 알람을 예약하지 않는다', () => {
+    const { clock, counter, rp2040 } = createCountingRP2040();
+    rp2040.writeUint32(CLKDIV_M1, SDK_CLKDIV_M1);
+    rp2040.writeUint32(SETUP_0, (2021 << 12) | (1 << 8) | 1);
+    rp2040.writeUint32(SETUP_1, 0);
+    rp2040.writeUint32(CTRL, CTRL_LOAD);
+    const before = counter.schedules;
+    setAlarm(rp2040, { sec: 5 });
+    clock.advance(120_000_000);
+    expect(counter.schedules).toBe(before);
+    expect(rp2040.readUint32(INTR)).toBe(0);
+  });
+
+  it('CLKDIV_M1=0처럼 틱이 소수 나노초여도 초 알람이 끝나고 시각이 맞다', () => {
+    const { clock, rp2040 } = createCountingRP2040();
+    rp2040.writeUint32(CLKDIV_M1, 0);
+    rp2040.writeUint32(SETUP_0, (2021 << 12) | (1 << 8) | 1);
+    rp2040.writeUint32(SETUP_1, 0);
+    rp2040.writeUint32(CTRL, CTRL_LOAD);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE);
+    setAlarm(rp2040, { sec: 1 });
+    clock.advance(1_000_000);
+    // 46875틱 = 13시간 1분 15초
+    expect(rp2040.readUint32(RTC_0)).toBe(0xd010f);
+  });
+
+  it('켠 채 CLKDIV_M1을 바꿔도 이미 센 시각은 유지된다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, START);
+    clock.advance(2_000_000);
+    rp2040.writeUint32(CLKDIV_M1, 9374);
+    expect(readDateTime(rp2040)).toMatchObject({ hour: 12, min: 0, sec: 2 });
   });
 });
