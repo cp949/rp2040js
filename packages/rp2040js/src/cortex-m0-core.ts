@@ -1,5 +1,6 @@
+import { APB_START_ADDRESS, SIO_START_ADDRESS } from './bus.js';
 import { EXC_HARDFAULT, EXC_IRQ_BASE, EXC_NMI, EXC_SVCALL, Nvic } from './nvic.js';
-import { APB_START_ADDRESS, RP2040, SIO_START_ADDRESS } from './rp2040.js';
+import type { RP2040 } from './rp2040.js';
 
 /* oxlint-disable eslint/no-unused-vars */
 
