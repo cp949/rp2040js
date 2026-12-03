@@ -113,7 +113,7 @@ describe('Cortex-M0+ Instruction Set', () => {
     await cpu.tearDown();
   });
 
-  // RAM 0x20000000에 명령 하나를 쓰고 PC를 맞춘 뒤 한 단계 실행해 레지스터를 돌려준다.
+  // PC를 0x20000000에 맞추고 그 RAM에 명령 하나를 쓴 뒤, 초기 레지스터를 넣고 한 단계 실행해 레지스터를 돌려준다.
   // 16비트를 넘는 값은 32비트 Thumb-2 명령으로 보고 워드로 쓴다. 32비트 명령은 두 번째 하프워드가 0이 아니다.
   async function runSingle(opcode: number, initial: Partial<ICortexRegisters> = {}) {
     await cpu.setPC(0x20000000);

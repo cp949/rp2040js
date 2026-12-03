@@ -1032,6 +1032,7 @@ export class StateMachine {
     }
   }
 }
+
 /**
  * 상태 머신별 레지스터(CLKDIV~PINCTRL)를 가리키는 offset이면 상태 머신 번호를, 아니면 -1을 돌려준다.
  * 묶음 사이의 정렬되지 않은 offset(PINCTRL 뒤 4바이트 미만)은 어느 상태 머신에도 속하지 않는다.
