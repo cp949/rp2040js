@@ -188,9 +188,8 @@ describe('RPROSC: FREQA·FREQB·DIV', () => {
     rp2040.writeUint32(FREQA, 0x96960777);
     rp2040.writeUint32(FREQB, 0x96960555);
     rp2040.writeUint32(DIV, 0xaa0 + 4);
-    // bit 31이 켜진 값은 JS에서 음수로 읽히므로 부호 없는 값으로 바꿔 비교한다.
-    expect(rp2040.readUint32(FREQA) >>> 0).toEqual(0x96960777);
-    expect(rp2040.readUint32(FREQB) >>> 0).toEqual(0x96960555);
+    expect(rp2040.readUint32(FREQA)).toEqual(0x96960777);
+    expect(rp2040.readUint32(FREQB)).toEqual(0x96960555);
     expect(rp2040.readUint32(DIV)).toEqual(0xaa4);
   });
 
@@ -200,8 +199,8 @@ describe('RPROSC: FREQA·FREQB·DIV', () => {
     rp2040.writeUint32(FREQB, 0xffffffff);
     rp2040.writeUint32(DIV, 0xffffffff);
     rp2040.writeUint32(CTRL, 0xffffffff);
-    expect(rp2040.readUint32(FREQA) >>> 0).toEqual(0xffff7777);
-    expect(rp2040.readUint32(FREQB) >>> 0).toEqual(0xffff7777);
+    expect(rp2040.readUint32(FREQA)).toEqual(0xffff7777);
+    expect(rp2040.readUint32(FREQB)).toEqual(0xffff7777);
     expect(rp2040.readUint32(DIV)).toEqual(0xfff);
     expect(rp2040.readUint32(CTRL)).toEqual(0xffffff);
   });
@@ -521,16 +520,8 @@ describe('RPROSC: COUNT', () => {
 });
 
 describe('RPROSC: 비트 31이 서도 부호 없는 값으로 읽는다', () => {
-  it('리셋 직후 STATUS는 STABLE(bit 31)과 ENABLED를 부호 없이 읽는다', () => {
+  it('리셋 직후 STATUS는 STABLE(비트 31)과 ENABLED를 부호 없이 읽는다', () => {
     const rp2040 = new RP2040(new MockClock());
     expect(rp2040.readUint32(STATUS)).toBe(0x80001000);
-  });
-
-  it('FREQA와 FREQB는 PASSWD가 bit 31을 포함해도 부호 없이 읽는다', () => {
-    const rp2040 = new RP2040(new MockClock());
-    rp2040.writeUint32(FREQA, 0x96967777);
-    rp2040.writeUint32(FREQB, 0x96967777);
-    expect(rp2040.readUint32(FREQA)).toBe(0x96967777);
-    expect(rp2040.readUint32(FREQB)).toBe(0x96967777);
   });
 });
