@@ -45,7 +45,7 @@ function setup(
   const dpram: UsbEndpointDpram = {
     readUint32: (offset) => view.getUint32(offset, true),
     writeUint32: (offset, value) => view.setUint32(offset, value, true),
-    slice: (offset, length) => bytes.slice(offset, offset + length),
+    read: (offset, length) => bytes.slice(offset, offset + length),
     set: (data, offset) => bytes.set(data, offset),
   };
   const events: HostEvent[] = [];

@@ -18,7 +18,7 @@ function createEngine() {
     dpram: {
       readUint32: (offset) => view.getUint32(offset, true),
       writeUint32: (offset, value) => view.setUint32(offset, value, true),
-      slice: (offset, length) => dpram.slice(offset, offset + length),
+      read: (offset, length) => dpram.slice(offset, offset + length),
       set: (data, offset) => dpram.set(data, offset),
     },
     registers: {

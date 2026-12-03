@@ -289,7 +289,7 @@ export class RPUSBController extends BasePeripheral {
     const dpram: UsbEndpointDpram = {
       readUint32: (offset) => rp2040.usbDPRAMView.getUint32(offset, true),
       writeUint32: (offset, value) => rp2040.usbDPRAMView.setUint32(offset, value, true),
-      slice: (offset, length) => rp2040.usbDPRAM.slice(offset, offset + length),
+      read: (offset, length) => rp2040.usbDPRAM.slice(offset, offset + length),
       set: (data, offset) => rp2040.usbDPRAM.set(data, offset),
     };
     const endpointHost: UsbEndpointHost = {

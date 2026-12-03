@@ -32,8 +32,8 @@ export interface UsbEndpointDpram {
   /** `offset`에 32비트 워드(리틀 엔디언) 쓰기 */
   writeUint32(offset: number, value: number): void;
 
-  /** `offset`부터 `length`바이트의 복사본 */
-  slice(offset: number, length: number): Uint8Array;
+  /** `offset`부터 `length`바이트의 복사본. `Uint8Array.slice(start, end)`와 달리 두 번째 인자가 길이다. */
+  read(offset: number, length: number): Uint8Array;
 
   /** `offset`부터 `data` 쓰기 */
   set(data: Uint8Array, offset: number): void;
@@ -166,7 +166,7 @@ export class UsbDeviceEndpoint {
       const sent = half & (USB_BUF_CTRL_DATA1_PID | USB_BUF_CTRL_LAST_BUFF | USB_BUF_CTRL_LEN_MASK);
       const kept = word & ~(0xffff << shift);
       this.dpram.writeUint32(offset, (kept | (sent << shift)) >>> 0);
-      const buffer = this.dpram.slice(bufferOffset, length);
+      const buffer = this.dpram.read(bufferOffset, length);
       this.host.scheduleWrite(this.endpoint, buffer);
       this.markDone(this.select);
       if (half & USB_BUF_CTRL_LAST_BUFF) {

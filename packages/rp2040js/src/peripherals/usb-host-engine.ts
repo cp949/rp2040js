@@ -289,7 +289,7 @@ export class UsbHostEngine {
   private handleSetupTransaction() {
     const { dpram } = this.port;
     // Read setup packet from DPRAM
-    const setupPacket = dpram.slice(HOST_SETUP_PACKET, 8);
+    const setupPacket = dpram.read(HOST_SETUP_PACKET, 8);
     const setup = parseSetupPacket(setupPacket);
 
     this.port.debug(
@@ -400,7 +400,7 @@ export class UsbHostEngine {
     // Read data from EPX data buffer
     const bufCtrl = dpram.readUint32(HOST_EPX_BUF_CTRL);
     const dataLen = bufCtrl & USB_BUF_CTRL_LEN_MASK;
-    const data = dpram.slice(HOST_EPX_DATA, dataLen);
+    const data = dpram.read(HOST_EPX_DATA, dataLen);
 
     let result: USBTransferResult;
     if (epNum === 0 && dataLen === 0) {
