@@ -40,6 +40,8 @@
 | 버퍼 선택          | 이중 버퍼 엔드포인트가 다음 전송에 쓸 버퍼 번호(buf0 또는 buf1). buf0에서 시작해 전송이 끝날 때마다 뒤집히고 RESET_SEL이 buf0으로 되돌린다. 컨트롤러 안에만 있고 CPU가 읽을 수 없다.           | `UsbDeviceEndpoint`                      | §4.1.2.7.4   |
 | 버퍼 제어 레지스터 | 엔드포인트마다 DPRAM에 있는 32비트 워드. 하위 16비트가 buf0, 상위 16비트가 buf1의 AVAILABLE·FULL·길이·PID·LAST_BUFF를 담는다. CPU와 컨트롤러가 함께 쓴다.                                      | `UsbDeviceEndpoint.bufferControlOffset`  | 표 417       |
 | 처리 대기 버퍼     | 끝났지만 CPU가 BUFF_STATUS 비트를 아직 지우지 않은 이중 버퍼. 비트를 지우면 다음 버퍼가 비트를 다시 켜고 BUFF_CPU_SHOULD_HANDLE이 그 번호로 바뀐다.                                            | `UsbDeviceEndpoint`                      | 표 427·428   |
+| 호스트 엔진        | RP2040이 USB 호스트일 때 붙은 장치로 SETUP·IN·OUT 트랜잭션, SOF, 인터럽트 엔드포인트 폴링을 보내는 모듈. 레지스터는 컨트롤러가 갖고 엔진은 포트로 읽고 알린다.                                 | `UsbHostEngine`                          |              |
+| 컨트롤 전송 상태   | 호스트 엔진이 SETUP 뒤 IN·OUT 데이터와 상태 단계를 이어 주려고 갖는 값: 대기 응답, 상태 단계 대기, 데이터 토글.                                                                                | `UsbHostEngine`                          |              |
 
 ## 클록
 

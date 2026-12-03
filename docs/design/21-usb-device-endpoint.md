@@ -1,6 +1,6 @@
 # USB 장치 엔드포인트 버퍼
 
-USB 장치 모드에서 엔드포인트 하나(번호 + 방향)가 DPRAM의 버퍼 제어 레지스터를 읽고 쓰는 규칙이다. 구현은 `packages/rp2040js/src/peripherals/usb-device-endpoint.ts`의 `UsbDeviceEndpoint`다. 근거는 데이터시트 §4.1.2.7.3~4.1.2.7.4, §4.1.2.8.2~4.1.2.8.3, 표 416·417·424·425·427·428이다. 레지스터 맵, 호스트 모드, 호스트 쪽 이벤트 전달은 `RPUSBController`(`packages/rp2040js/src/peripherals/usb.ts`)가 맡는다. 호스트 모드는 이 문서의 범위가 아니다.
+USB 장치 모드에서 엔드포인트 하나(번호 + 방향)가 DPRAM의 버퍼 제어 레지스터를 읽고 쓰는 규칙이다. 구현은 `packages/rp2040js/src/peripherals/usb-device-endpoint.ts`의 `UsbDeviceEndpoint`다. 근거는 데이터시트 §4.1.2.7.3~4.1.2.7.4, §4.1.2.8.2~4.1.2.8.3, 표 416·417·424·425·427·428이다. 레지스터 맵, 호스트 모드, 호스트 쪽 이벤트 전달은 `RPUSBController`(`packages/rp2040js/src/peripherals/usb.ts`)가 맡는다. 호스트 모드는 이 문서의 범위가 아니다. 호스트 트랜잭션은 [23-usb-host-engine.md](23-usb-host-engine.md)가 다룬다.
 
 ## 구성
 
