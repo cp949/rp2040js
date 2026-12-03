@@ -332,7 +332,7 @@ describe('Cortex-M0+ Instruction Set', () => {
     expect(registers.Z).toEqual(false);
   });
 
-  it('should execute a `rsbs r0, r3` instruction', async () => {
+  it('`rsbs r0, r3`는 r3=100이면 -100을 만들고 N을 켜며 C를 끈다', async () => {
     // This instruction is also calledasync  `negs`
     const registers = await runSingle(opcodeRSBS(r0, r3), { r3: 100 });
     expect(registers.r0 | 0).toEqual(-100);
@@ -342,7 +342,7 @@ describe('Cortex-M0+ Instruction Set', () => {
     expect(registers.V).toEqual(false);
   });
 
-  it('should execute a `rsbs r0, r3` instruction', async () => {
+  it('`rsbs r0, r3`는 r3=0이면 0을 만들고 Z와 C를 켠다', async () => {
     // This instruction is also calledasync  `negs`
     const registers = await runSingle(opcodeRSBS(r0, r3), { r3: 0 });
     expect(registers.r0 | 0).toEqual(0);
@@ -352,7 +352,7 @@ describe('Cortex-M0+ Instruction Set', () => {
     expect(registers.V).toEqual(false);
   });
 
-  it('should execute a `sbcs r0, r3` instruction', async () => {
+  it('`sbcs r0, r3`는 C=0이면 빌림 1을 더 빼서 100-55-1=44를 만들고 C를 켠다', async () => {
     const registers = await runSingle(opcodeSBCS(r0, r3), { r0: 100, r3: 55, C: false });
     expect(registers.r0).toEqual(44);
     expect(registers.N).toEqual(false);
@@ -361,7 +361,7 @@ describe('Cortex-M0+ Instruction Set', () => {
     expect(registers.V).toEqual(false);
   });
 
-  it('should execute a `sbcs r0, r3` instruction', async () => {
+  it('`sbcs r0, r3`는 C=0이면 0-0xffffffff-1이 0이 되고 Z를 켜며 C를 끈다', async () => {
     const registers = await runSingle(opcodeSBCS(r0, r3), { r0: 0, r3: 0xffffffff, C: false });
     expect(registers.r0).toEqual(0);
     expect(registers.N).toEqual(false);

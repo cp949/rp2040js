@@ -75,7 +75,7 @@ describe('Cortex-M0+ Instruction Set', () => {
     expect(registers.C).toEqual(true);
   });
 
-  it('should execute an `asrs r3, r4` instruction', async () => {
+  it('`asrs r3, r4`는 r4의 하위 8비트만 시프트 양으로 쓴다(r4=0xff500007)', async () => {
     const registers = await runSingle(opcodeASRSreg(r3, r4), { r3: 0x80000040, r4: 0xff500007 });
     expect(registers.r3).toEqual(0xff000000);
     expect(registers.pc).toEqual(0x20000002);
@@ -84,7 +84,7 @@ describe('Cortex-M0+ Instruction Set', () => {
     expect(registers.C).toEqual(true);
   });
 
-  it('should execute an `asrs r3, r4` instruction', async () => {
+  it('`asrs r3, r4`는 양수를 31비트보다 많이 밀면 0이 되고 C를 끈다(r4=50)', async () => {
     const registers = await runSingle(opcodeASRSreg(r3, r4), { r3: 0x40000040, r4: 50, C: true });
     expect(registers.r3).toEqual(0);
     expect(registers.pc).toEqual(0x20000002);
@@ -93,7 +93,7 @@ describe('Cortex-M0+ Instruction Set', () => {
     expect(registers.C).toEqual(false);
   });
 
-  it('should execute an `asrs r3, r4` instruction', async () => {
+  it('`asrs r3, r4`는 양수를 31비트 밀면 0이 되고 마지막으로 밀려난 비트 1을 C에 둔다(r4=31)', async () => {
     const registers = await runSingle(opcodeASRSreg(r3, r4), { r3: 0x40000040, r4: 31, C: true });
     expect(registers.r3).toEqual(0);
     expect(registers.pc).toEqual(0x20000002);
@@ -102,7 +102,7 @@ describe('Cortex-M0+ Instruction Set', () => {
     expect(registers.C).toEqual(true);
   });
 
-  it('should execute an `asrs r3, r4` instruction', async () => {
+  it('`asrs r3, r4`는 음수를 31비트보다 많이 밀면 0xffffffff가 되고 C를 켠다(r4=50)', async () => {
     const registers = await runSingle(opcodeASRSreg(r3, r4), { r3: 0x80000040, r4: 50, C: true });
     expect(registers.r3).toEqual(0xffffffff);
     expect(registers.pc).toEqual(0x20000002);
@@ -111,7 +111,7 @@ describe('Cortex-M0+ Instruction Set', () => {
     expect(registers.C).toEqual(true);
   });
 
-  it('should execute an `asrs r3, r4` instruction', async () => {
+  it('`asrs r3, r4`는 시프트 양이 0이면 값과 C를 그대로 둔다(r4=0, C=1)', async () => {
     const registers = await runSingle(opcodeASRSreg(r3, r4), { r3: 0x80000040, r4: 0, C: true });
     expect(registers.r3).toEqual(0x80000040);
     expect(registers.pc).toEqual(0x20000002);

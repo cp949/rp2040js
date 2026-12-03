@@ -171,7 +171,7 @@ describe('Cortex-M0+ Instruction Set', () => {
     expect(registers.r5).toEqual(0xfffff055);
   });
 
-  it('should execute a `sdmia r0!, {r1, r2}` instruction', async () => {
+  it('should execute a `stmia r0!, {r1, r2}` instruction', async () => {
     const registers = await runSingle(opcodeSTMIA(r0, (1 << r1) | (1 << r2)), {
       r0: 0x20000010,
       r1: 0xf00df00d,
