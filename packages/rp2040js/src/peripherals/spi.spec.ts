@@ -1,26 +1,44 @@
 // SPI0 레지스터를 RP2040 버스로 확인한다. 공개 API만 쓰고 레지스터 주소는 데이터시트 표 517을 따른다.
 import { describe, expect, it } from 'vitest';
+import {
+  SPI0_BASE,
+  SSPDR,
+  SSPRIS,
+  SSPCR1,
+  SSE,
+  ATOMIC_SET,
+  ATOMIC_CLEAR,
+  SSPRORINTR,
+  SSPCR0,
+  DSS_8BIT,
+  SSPDMACR,
+  TXDMAE,
+  RXDMAE,
+  DMA_CH0_READ_ADDR,
+  DMA_CH0_WRITE_ADDR,
+  DMA_CH0_TRANS_COUNT,
+  DMA_CH0_CTRL_TRIG,
+  DMA_EN,
+  DMA_TREQ_SEL_SHIFT,
+  spiDREQ,
+  SSPSR,
+  createRecorder,
+  LBM,
+  RNE,
+} from '../../test-utils/spi-test-utils.js';
 import { MockClock } from '../clock/mock-clock.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { DREQChannel } from './dma.js';
 
-const SPI0_BASE = 0x4003c000;
-const SSPDR = SPI0_BASE + 0x008;
-const SSPRIS = SPI0_BASE + 0x018;
 const SSPICR = SPI0_BASE + 0x020;
-const SSPCR1 = SPI0_BASE + 0x004;
-const SSE = 1 << 1;
 
 // 원자적 별칭 오프셋(데이터시트 §2.1.2). SPI는 버스 interposer가 읽기-수정-쓰기로 바꾸지만
 // SSPICR의 읽기 값은 데이터시트에 없다. 아래 기대값은 쓴 값의 1인 비트만 지운다는 가정이다.
 const ATOMIC_XOR = 0x1000;
-const ATOMIC_SET = 0x2000;
-const ATOMIC_CLEAR = 0x3000;
 
 const RORIC = 1 << 0;
 const RTIC = 1 << 1;
-const SSPRORINTR = 1 << 0;
 
 // 수신 FIFO(8칸)를 채운 뒤 하나 더 보내 SSPRORINTR(수신 오버런)를 켠다.
 // 기본 onTransmit이 바로 완료하므로 SSPDR 쓰기마다 수신 FIFO에 값이 쌓인다.
@@ -102,31 +120,10 @@ describe('RPSPI: 리셋 직후 SSPRIS', () => {
   });
 });
 
-const SSPCR0 = SPI0_BASE + 0x000;
-const DSS_8BIT = 7; // 데이터 크기 8비트
-const SSPDMACR = SPI0_BASE + 0x024;
-const TXDMAE = 1 << 1;
-const RXDMAE = 1 << 0;
-
-// DMA 채널 0 레지스터(데이터시트 §2.5.7)
-const DMA_CH0_READ_ADDR = 0x50000000;
-const DMA_CH0_WRITE_ADDR = 0x50000004;
-const DMA_CH0_TRANS_COUNT = 0x50000008;
-const DMA_CH0_CTRL_TRIG = 0x5000000c;
-const DMA_EN = 1 << 0;
 const DMA_INCR_READ = 1 << 4;
 const DMA_INCR_WRITE = 1 << 5;
 const DMA_CHAIN_TO_SHIFT = 11;
-const DMA_TREQ_SEL_SHIFT = 15;
 const DMA_CHANNEL_STRIDE = 0x40;
-
-/** SPI0의 TX·RX DREQ 상태를 읽는다. */
-function spiDREQ(rp2040: RP2040) {
-  return {
-    tx: rp2040.dreq.isHigh(DREQChannel.DREQ_SPI0_TX),
-    rx: rp2040.dreq.isHigh(DREQChannel.DREQ_SPI0_RX),
-  };
-}
 
 // §4.4.3.16: SSP가 꺼져 있거나 DMA enable 비트가 0이면 요청 신호를 모두 내린다.
 describe('RPSPI: DMA 요청(DREQ)', () => {
@@ -261,22 +258,8 @@ describe('RPSPI: DMA 요청(DREQ)', () => {
   });
 });
 
-const SSPSR = SPI0_BASE + 0x00c;
 const TFE = 1 << 0;
 const BSY = 1 << 4;
-
-// 보낸 값을 기록하고 바로 0을 받아 전송을 끝내는 SPI0을 만든다
-function createRecorder() {
-  const clock = new MockClock();
-  const rp2040 = new RP2040(clock);
-  const sent: number[] = [];
-  rp2040.spi[0].onTransmit = (value) => {
-    sent.push(value);
-    rp2040.spi[0].completeTransmit(0);
-  };
-  rp2040.writeUint32(SSPCR0, DSS_8BIT);
-  return { clock, rp2040, sent };
-}
 
 // 표 519 SSE: 0이면 SSP 동작이 꺼진다
 describe('RPSPI: SSPCR1.SSE와 전송', () => {
@@ -603,9 +586,7 @@ describe('RPSPI: 수신 값 데이터 크기', () => {
   });
 });
 
-const LBM = 1 << 0;
 const SSPRIS_RXRIS = 1 << 2;
-const RNE = 1 << 2;
 
 // 표 519 LBM: 1이면 송신 시프터 출력이 수신 시프터 입력에 내부로 연결된다.
 // 외부 장치(onTransmit)로 보내지 않는 것은 가정이다.
