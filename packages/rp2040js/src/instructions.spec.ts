@@ -882,6 +882,23 @@ describe('Cortex-M0+ Instruction Set', () => {
     expect(registers.pc).toEqual(0x20000004);
   });
 
+  // 해석(ARMv6-M ARM을 기억으로 따름, 원문 로컬 없음): SYSm 비트 0은 IPSR, 비트 1은 EPSR(읽으면 0), 비트 2가 0이면 APSR 플래그를 읽는다.
+  it.each([
+    ['iapsr', 1, 0x80000000 | 0x15],
+    ['eapsr', 2, 0x80000000],
+    ['epsr', 6, 0],
+    ['iepsr', 7, 0x15],
+  ])('`mrs r0, %s`는 해당 필드만 읽는다', async (_name, sysm, expected) => {
+    await cpu.setPC(0x20000000);
+    await cpu.writeUint32(0x20000000, opcodeMRS(r0, sysm));
+    await cpu.setRegisters({ r0: 55, N: true, Z: false, C: false, V: false });
+    cpu.rp2040.core.IPSR = 0x15;
+    await cpu.singleStep();
+    const registers = await cpu.readRegisters();
+    expect(registers.r0 >>> 0).toEqual(expected >>> 0);
+    expect(registers.pc).toEqual(0x20000004);
+  });
+
   it('should execute a `msr msp, r0` instruction', async () => {
     await cpu.setPC(0x20000000);
     await cpu.writeUint32(0x20000000, opcodeMSR(8, r0)); // 8 == msp

@@ -600,8 +600,20 @@ export class CortexM0Core {
         // 해석: ARMv6-M에서 MRS로 읽는 EPSR 비트(T, 비트 24)는 0이다. 예외 스택에 쓰는 xPSR은 T=1을 유지한다.
         return (this.xPSR & ~(1 << 24)) >>> 0;
 
+      // 해석(ARMv6-M ARM을 기억으로 따름, 원문 로컬 없음): SYSm 비트 0은 IPSR, 비트 1은 EPSR, 비트 2가 0이면 APSR 플래그를 읽는다.
+      // EPSR 비트(T)는 MRS로 읽으면 0이다.
+      case SYSM_IAPSR:
+        return (this.APSR | this.IPSR) >>> 0;
+
+      case SYSM_EAPSR:
+        return this.APSR >>> 0;
+
       case SYSM_IPSR:
+      case SYSM_IEPSR:
         return this.IPSR;
+
+      case SYSM_EPSR:
+        return 0;
 
       case SYSM_PRIMASK:
         return this.PM ? 1 : 0;
