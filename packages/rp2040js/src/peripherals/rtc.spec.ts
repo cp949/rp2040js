@@ -25,7 +25,12 @@ const ATOMIC_SET = 0x2000;
 const ATOMIC_CLEAR = 0x3000;
 
 const CTRL_ENABLE = 1 << 0;
+const CTRL_ACTIVE = 1 << 1;
 const CTRL_LOAD = 1 << 4;
+const CTRL_FORCE_NOTLEAPYEAR = 1 << 8;
+
+// pico-sdk rtc_init()가 쓰는 값이다. clk_rtc 46875 Hz(XOSC/256)를 1 Hz로 나눈다(§4.8.4).
+const SDK_CLKDIV_M1 = 46874;
 
 // IRQ_SETUP_0 (표 578)
 const MATCH_ACTIVE = 1 << 29;
@@ -53,6 +58,7 @@ interface DateTime {
 
 // SDK의 rtc_set_datetime과 같은 순서로 시각을 쓴다(표 574~576 필드 배치).
 function setDateTime(rp2040: RP2040, t: DateTime) {
+  rp2040.writeUint32(CLKDIV_M1, SDK_CLKDIV_M1);
   rp2040.writeUint32(CTRL, 0);
   rp2040.writeUint32(SETUP_0, (t.year << 12) | (t.month << 8) | t.day);
   rp2040.writeUint32(SETUP_1, (t.dotw << 24) | (t.hour << 16) | (t.min << 8) | t.sec);
@@ -206,6 +212,165 @@ describe('RTC: 시각', () => {
     // 2021-01-03은 일요일이다.
     setDateTime(rp2040, { ...START, day: 3, dotw: 0 });
     expect(readDateTime(rp2040).dotw).toEqual(0);
+  });
+});
+
+// 표 574·577, §4.8.2~4.8.5(524~527쪽)
+describe('RTC: 동작 조건과 윤년', () => {
+  it('리셋 직후 RTC_0·RTC_1은 0이다', () => {
+    const { rp2040 } = createRP2040();
+    expect(readDateTime(rp2040)).toEqual({
+      year: 0,
+      month: 0,
+      day: 0,
+      dotw: 0,
+      hour: 0,
+      min: 0,
+      sec: 0,
+    });
+  });
+
+  it('RTC_ENABLE이 꺼져 있으면 시각이 흐르지 않는다', () => {
+    const { clock, rp2040 } = createRP2040();
+    rp2040.writeUint32(CLKDIV_M1, SDK_CLKDIV_M1);
+    rp2040.writeUint32(SETUP_0, (START.year << 12) | (START.month << 8) | START.day);
+    rp2040.writeUint32(SETUP_1, (START.dotw << 24) | (START.hour << 16));
+    rp2040.writeUint32(CTRL, CTRL_LOAD);
+    clock.advance(5_000_000);
+    expect(readDateTime(rp2040)).toEqual(START);
+  });
+
+  it('끈 RTC를 다시 켜면 멈춘 시각에서 이어서 센다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, START);
+    clock.advance(3_000_000);
+    rp2040.writeUint32(CTRL, 0);
+    clock.advance(10_000_000);
+    expect(readDateTime(rp2040)).toMatchObject({ hour: 12, min: 0, sec: 3 });
+    rp2040.writeUint32(CTRL, CTRL_ENABLE);
+    clock.advance(2_000_000);
+    expect(readDateTime(rp2040)).toMatchObject({ hour: 12, min: 0, sec: 5 });
+  });
+
+  it('한 틱은 CLKDIV_M1 + 1을 clk_rtc 46875 Hz로 센 시간이다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, START);
+    // 9375분주면 한 틱이 0.2초다
+    rp2040.writeUint32(CLKDIV_M1, 9374);
+    clock.advance(199_999);
+    expect(readDateTime(rp2040).sec).toBe(0);
+    clock.advance(1);
+    expect(readDateTime(rp2040).sec).toBe(1);
+    clock.advance(200_000);
+    expect(readDateTime(rp2040).sec).toBe(2);
+  });
+
+  it('CLKDIV_M1이 0이면 틱이 clk_rtc 주기(46875 Hz)로 온다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, START);
+    rp2040.writeUint32(CLKDIV_M1, 0);
+    clock.advance(1_000_000);
+    // 1초 동안 46875틱이 와서 12:00:00에서 13시간 1분 15초 뒤인 다음 날 01:01:15가 된다.
+    expect(readDateTime(rp2040)).toMatchObject({ day: 2, dotw: 6, hour: 1, min: 1, sec: 15 });
+  });
+
+  it('CTRL.LOAD는 쓰는 즉시 SETUP 값을 적재하고 0으로 읽히며 RTC_ENABLE을 바꾸지 않는다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, START);
+    clock.advance(2_000_000);
+    rp2040.writeUint32(SETUP_1, (START.dotw << 24) | (7 << 16) | (30 << 8) | 15);
+    rp2040.writeUint32(CTRL + ATOMIC_SET, CTRL_LOAD);
+    expect(rp2040.readUint32(CTRL) & CTRL_LOAD).toBe(0);
+    expect(rp2040.readUint32(CTRL) & (CTRL_ENABLE | CTRL_ACTIVE)).toBe(CTRL_ENABLE | CTRL_ACTIVE);
+    expect(readDateTime(rp2040)).toMatchObject({ hour: 7, min: 30, sec: 15 });
+    clock.advance(1_000_000);
+    expect(readDateTime(rp2040)).toMatchObject({ hour: 7, min: 30, sec: 16 });
+  });
+
+  it('RTC_ENABLE이 꺼진 채 LOAD해도 RTC_0·RTC_1에 바로 보인다', () => {
+    const { rp2040 } = createRP2040();
+    rp2040.writeUint32(SETUP_0, (2030 << 12) | (6 << 8) | 15);
+    rp2040.writeUint32(SETUP_1, (3 << 24) | (4 << 16) | (5 << 8) | 6);
+    rp2040.writeUint32(CTRL, CTRL_LOAD);
+    expect(readDateTime(rp2040)).toEqual({
+      year: 2030,
+      month: 6,
+      day: 15,
+      dotw: 3,
+      hour: 4,
+      min: 5,
+      sec: 6,
+    });
+  });
+
+  describe('윤년(§4.8.2)', () => {
+    const FEB_28_END = { month: 2, day: 28, dotw: 1, hour: 23, min: 59, sec: 59 };
+
+    it.each([2024, 2096, 2100, 2200])(
+      '%d년은 4로 나누어떨어져 2월 28일 다음이 29일이다',
+      (year) => {
+        const { clock, rp2040 } = createRP2040();
+        setDateTime(rp2040, { year, ...FEB_28_END });
+        clock.advance(1_000_000);
+        expect(readDateTime(rp2040)).toMatchObject({ year, month: 2, day: 29, hour: 0, sec: 0 });
+      },
+    );
+
+    it('12월 31일 23:59:59 다음은 다음 해 1월 1일이고 요일이 하나 오른다', () => {
+      const { clock, rp2040 } = createRP2040();
+      setDateTime(rp2040, { year: 2023, month: 12, day: 31, dotw: 0, hour: 23, min: 59, sec: 59 });
+      clock.advance(1_000_000);
+      expect(readDateTime(rp2040)).toEqual({
+        year: 2024,
+        month: 1,
+        day: 1,
+        dotw: 1,
+        hour: 0,
+        min: 0,
+        sec: 0,
+      });
+    });
+
+    it('4로 나누어떨어지지 않는 해는 2월 28일 다음이 3월 1일이다', () => {
+      const { clock, rp2040 } = createRP2040();
+      setDateTime(rp2040, { year: 2023, ...FEB_28_END });
+      clock.advance(1_000_000);
+      expect(readDateTime(rp2040)).toMatchObject({ year: 2023, month: 3, day: 1 });
+    });
+
+    it('FORCE_NOTLEAPYEAR가 켜져 있으면 4의 배수 해도 2월 28일 다음이 3월 1일이다', () => {
+      const { clock, rp2040 } = createRP2040();
+      setDateTime(rp2040, { year: 2100, ...FEB_28_END });
+      rp2040.writeUint32(CTRL + ATOMIC_SET, CTRL_FORCE_NOTLEAPYEAR);
+      expect(rp2040.readUint32(CTRL) & CTRL_FORCE_NOTLEAPYEAR).toBe(CTRL_FORCE_NOTLEAPYEAR);
+      clock.advance(1_000_000);
+      expect(readDateTime(rp2040)).toMatchObject({ year: 2100, month: 3, day: 1, hour: 0, sec: 0 });
+    });
+
+    it('FORCE_NOTLEAPYEAR를 바꿔도 현재 시각은 그대로다', () => {
+      const { clock, rp2040 } = createRP2040();
+      setDateTime(rp2040, { year: 2100, month: 12, day: 31, dotw: 5, hour: 1, min: 2, sec: 3 });
+      clock.advance(2_000_000);
+      rp2040.writeUint32(CTRL + ATOMIC_SET, CTRL_FORCE_NOTLEAPYEAR);
+      expect(readDateTime(rp2040)).toEqual({
+        year: 2100,
+        month: 12,
+        day: 31,
+        dotw: 5,
+        hour: 1,
+        min: 2,
+        sec: 5,
+      });
+    });
+
+    it('2월 29일 알람은 4의 배수 해의 29일에 일치한다', () => {
+      const { clock, rp2040 } = createRP2040();
+      setDateTime(rp2040, { year: 2100, ...FEB_28_END });
+      setAlarm(rp2040, { month: 2, day: 29, hour: 0, min: 0, sec: 0 });
+      expect(rtcLineHigh(rp2040)).toBe(false);
+      clock.advance(1_000_000);
+      expect(rtcLineHigh(rp2040)).toBe(true);
+    });
   });
 });
 
