@@ -97,4 +97,4 @@ TIMER, watchdog, SysTick(CLKSOURCE=0)이 세는 기준 박자(tick)를 만드는
 - `packages/rp2040js/src/peripherals/timer.spec.ts`가 TIMER의 알람 경계와 박자 정지·재개를 확인한다.
 - `packages/rp2040js/src/peripherals/watchdog.spec.ts`가 watchdog 카운터가 박자 속도와 정지를 따르는지 확인한다.
 - `packages/rp2040js/src/systick.spec.ts`는 가짜 `TickSource`로 SysTick이 박자 생성기 없이 도는지 확인한다.
-- `packages/rp2040js/src/peripherals/clocks.spec.ts`가 `RP2040`에서 SysTick CLKSOURCE=0이 `TICK.CYCLES`·`ENABLE`·clk_ref를 따르는지 확인한다.
+- `packages/rp2040js/src/peripherals/clocks-consumers.spec.ts`가 `RP2040`에서 SysTick CLKSOURCE=0이 `TICK.CYCLES`·`ENABLE`·clk_ref를 따르는지 확인한다.

@@ -104,6 +104,6 @@
 ## 검증
 
 - `packages/rp2040js/src/systick.spec.ts`가 모듈 경계에서 규칙을 확인한다. 시계는 `MockClock`이고 기준 tick 공급원은 가짜 `TickSource`다.
-- `packages/rp2040js/src/peripherals/clocks.spec.ts`가 CLKSOURCE와 clk_sys 변경을 `RP2040`으로 확인한다.
+- `packages/rp2040js/src/peripherals/clocks-consumers.spec.ts`가 CLKSOURCE와 clk_sys 변경을 `RP2040`으로 확인한다.
 - `packages/rp2040js/src/core-reset.spec.ts`, `packages/rp2040js/src/multicore.spec.ts`가 리셋과 코어별 SysTick을 확인한다.
 - `packages/rp2040js/src/sleep.spec.ts`가 SysTick 만료로 WFI·WFE 대기가 풀리는지 확인한다.
