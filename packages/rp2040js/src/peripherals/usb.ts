@@ -6,10 +6,9 @@ import { InterruptRegisters } from './interrupt-registers.js';
 import { BasePeripheral } from './peripheral.js';
 import { RegisterTable } from './register-table.js';
 import { UsbDeviceEndpoint, UsbEndpointDpram, UsbEndpointHost } from './usb-device-endpoint.js';
-import { UsbHostEngine, UsbHostEvent } from './usb-host-engine.js';
+import { USB_HOST_INTERRUPT_ENDPOINTS, UsbHostEngine, UsbHostEvent } from './usb-host-engine.js';
 
 const ENDPOINT_COUNT = 16;
-const USB_HOST_INTERRUPT_ENDPOINTS = 15;
 
 // USB DPSRAM Registers - Device mode
 const EP0_IN_BUFFER_CONTROL = 0x80;
@@ -252,7 +251,7 @@ export class RPUSBController extends BasePeripheral {
 
   /**
    * 컨트롤러 레지스터와 호스트 모드 상태를 리셋값으로 돌리고 예약한 엔드포인트·버스 알람을 취소한다.
-   * DPRAM 내용과 호스트 모드에 붙인 장치(connectedDevice)는 그대로다. DPRAM은 SRAM처럼 리셋으로 지워지지 않는다.
+   * DPRAM 내용과 호스트 모드에 붙인 장치(`host.device`)는 그대로다. DPRAM은 SRAM처럼 리셋으로 지워지지 않는다.
    */
   reset() {
     for (const endpointAlarm of [...this.endpointReadAlarms, ...this.endpointWriteAlarms]) {
@@ -626,6 +625,7 @@ export class RPUSBController extends BasePeripheral {
 
   private onDeviceConnected(): void {
     // Set full-speed device connected (value 2 in speed field, bits 9:8)
+    // 가정: 붙은 장치는 항상 풀스피드다. 저속·프리앰블은 모델링하지 않는다.
     this.sieStatus &= ~(0x3 << 8);
     this.sieStatus |= SIE_SPEED_FS_VALUE << 8;
     this.interrupts.set(INTR_HOST_CONN_DIS);

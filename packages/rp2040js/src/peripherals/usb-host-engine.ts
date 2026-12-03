@@ -7,7 +7,8 @@ import {
 } from '../usb/usb-device.js';
 import { UsbEndpointDpram } from './usb-device-endpoint.js';
 
-const USB_HOST_INTERRUPT_ENDPOINTS = 15;
+/** 호스트 모드 인터럽트 엔드포인트 수. INT_EP_CTRL 비트 15:1과 ADDR_ENDP1~15가 가리킨다(표 420·431). */
+export const USB_HOST_INTERRUPT_ENDPOINTS = 15;
 
 // USB DPRAM 호스트 모드 배치(pico-sdk hardware/structs/usb.h)
 // 0x00-0x07: setup_packet (8 bytes)
@@ -35,7 +36,9 @@ const SIE_CTRL_SEND_SETUP = 1 << 1;
 
 /**
  * 호스트 엔진이 컨트롤러에 알리는 일. 컨트롤러가 SIE_STATUS·BUFF_STATUS·SIE_CTRL·INTR에 반영한다.
- * - `ack`·`nak`·`stall`: SIE_STATUS의 ACK_REC·NAK_REC·STALL_REC를 올린다. 인터럽트는 `completed`가 한꺼번에 갱신한다.
+ * - `ack`·`nak`·`stall`: SIE_STATUS의 ACK_REC·NAK_REC·STALL_REC를 올린다. 인터럽트는 갱신하지 않는다.
+ *   갱신은 `completed`가 한다. `stop()`으로 멈춘 트랜잭션은 `completed`가 오지 않아, 다음에 SIE_STATUS를
+ *   갱신하는 일이 생길 때까지 STALL 인터럽트를 올리지 않는다.
  * - `timeout`: RX_TIMEOUT을 올리고 바로 인터럽트를 갱신한다.
  * - `started`·`stopped`: SIE_CTRL.START_TRANS를 올리고 내린다.
  * - `completed`: START_TRANS를 내리고 TRANS_COMPLETE를 올리며 인터럽트를 갱신한다.
@@ -55,21 +58,27 @@ export type UsbHostEvent =
 
 /** 엔진이 트랜잭션을 만들 때 읽는 호스트 모드 레지스터. */
 export interface UsbHostRegisters {
-  /** ADDR_ENDP(호스트 모드): 장치 주소 6:0, 엔드포인트 19:16. */
+  /** ADDR_ENDP(호스트 모드, 표 419): 장치 주소 6:0, 엔드포인트 19:16. */
   addressControl(): number;
+  /** SIE_CTRL(표 424). `start()`가 부를 때 방금 쓴 값이 저장돼 있어야 한다. */
   sieControl(): number;
-  /** INT_EP_CTRL: 비트 i+1이 인터럽트 엔드포인트 i의 폴링 허용이다. */
+  /** INT_EP_CTRL(표 431): 비트 i+1이 인터럽트 엔드포인트 i의 폴링 허용이다. */
   interruptEndpointControl(): number;
-  /** ADDR_ENDP1~15: 장치 주소 6:0, 엔드포인트 19:16, 방향 25(1이면 OUT). */
+  /** ADDR_ENDP1~15(표 420): 장치 주소 6:0, 엔드포인트 19:16, 방향 25(1이면 OUT). */
   interruptEndpointAddress(index: number): number;
 }
 
 /** 엔진이 컨트롤러에서 받는 것. 모듈은 칩 모델과 레지스터 객체를 import하지 않는다. */
 export interface UsbHostPort {
+  /** USB DPRAM 접근기. 호스트 모드 배치(setup 패킷, 엔드포인트 제어, 버퍼 제어, EPX 데이터)를 읽고 쓴다. */
   dpram: UsbEndpointDpram;
+  /** 트랜잭션을 만들 때 읽는 레지스터 */
   registers: UsbHostRegisters;
+  /** 컨트롤러가 SIE_STATUS·BUFF_STATUS·SIE_CTRL·INTR에 반영할 일을 알린다. */
   emit(event: UsbHostEvent): void;
+  /** 트랜잭션 하나가 끝나기까지 걸리는 시간(µs). 방향과 길이에 상관없이 일정하다. */
   transactionDelayMicroseconds(): number;
+  /** 디버그 로그 */
   debug(message: string): void;
 }
 
@@ -86,7 +95,8 @@ export class UsbHostEngine {
 
   private sofEnabled = false;
   private pendingSetupResponse: Uint8Array | null = null;
-  private controlDataPid = 1; // DATA0/DATA1 toggle for control transfers
+  // DATA0/DATA1 토글. 가정: 엔드포인트별로 두지 않고 IN·OUT이 하나를 공유한다.
+  private controlDataPid = 1;
   private expectingStatusPhase = false; // True when expecting IN status for control OUT
   private readonly sofAlarm: IAlarm;
   private readonly transactionAlarm: IAlarm;
@@ -231,7 +241,7 @@ export class UsbHostEngine {
       const epCtrl = dpram.readUint32(epCtrlOffset);
       const interval = ((epCtrl >> EP_CTRL_HOST_INTERRUPT_INTERVAL_LSB) & 0x1ff) + 1;
 
-      // Check if it's time to poll (simplified: poll every SOF for now)
+      // 프레임 번호가 주기의 배수일 때만 폴링한다. 엔드포인트별 카운터 없이 프레임 번호로 근사한다(가정).
       if (this.sofFrame % interval !== 0) continue;
 
       // Get buffer control
