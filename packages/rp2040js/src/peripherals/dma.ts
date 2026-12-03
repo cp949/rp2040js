@@ -271,7 +271,8 @@ export class RPDMAChannel {
     }
     if (ctrl & INCR_READ) {
       if (ringMask && !(ctrl & RING_SEL)) {
-        // 비트 31이 1인 주소(SIO 등)에서 & | 결과가 음수가 되지 않게 부호 없는 값으로 저장한다
+        // 비트 31이 1인 주소에서 & | 결과가 음수가 되지 않게 부호 없는 값으로 저장한다.
+        // 에뮬레이터는 DMA의 SIO 접근을 막지 않아 이런 주소가 링을 돈다(하드웨어에서는 버스 오류).
         this.readAddr =
           ((this.readAddr & ~ringMask) | ((this.readAddr + dataSize) & ringMask)) >>> 0;
       } else {

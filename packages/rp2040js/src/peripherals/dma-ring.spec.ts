@@ -25,7 +25,7 @@ const CTRL_BUSY = 1 << 24;
 
 const SRC = 0x20001000;
 const DST = 0x20003000;
-/** 주소의 비트 31이 1인 영역(SIO). 링 계산이 부호 있는 값을 만들면 주소 읽기가 음수가 된다. */
+/** 주소의 비트 31이 1인 영역(SIO). 링 계산이 부호 있는 값을 만들면 주소 레지스터 읽기가 음수가 된다. */
 const SIO_BASE = 0xd0000000;
 const SIO_GPIO_OUT = SIO_BASE + 0x10;
 
@@ -77,8 +77,8 @@ function setup() {
   return { clock, cpu: new RP2040(clock) };
 }
 
-const readAddr = (cpu: RP2040) => cpu.readUint32(DMA_BASE + READ_ADDR) >>> 0;
-const writeAddr = (cpu: RP2040) => cpu.readUint32(DMA_BASE + WRITE_ADDR) >>> 0;
+const readAddr = (cpu: RP2040) => cpu.readUint32(DMA_BASE + READ_ADDR);
+const writeAddr = (cpu: RP2040) => cpu.readUint32(DMA_BASE + WRITE_ADDR);
 const words = (cpu: RP2040, address: number, count: number) =>
   Array.from({ length: count }, (_, i) => cpu.readUint32(address + i * 4) >>> 0);
 
@@ -203,17 +203,18 @@ describe('DMA 주소 링: 쓰기 주소 (RING_SEL=1)', () => {
   });
 });
 
+// 전제: 에뮬레이터는 DMA의 SIO 접근을 막지 않아 비트 31 주소가 링을 돈다(하드웨어에서는 버스 오류).
 describe('DMA 주소 링: 비트 31이 1인 주소', () => {
   it('읽기 링이 SIO 영역(0xd0000000)에서 돌아도 READ_ADDR는 양수로 읽힌다', () => {
     const { clock, cpu } = setup();
     run(cpu, clock, { read: SIO_BASE, write: DST, count: 1, ringSize: 3 });
-    expect(cpu.readUint32(DMA_BASE + READ_ADDR)).toBe(SIO_BASE + 4);
+    expect(readAddr(cpu)).toBe(SIO_BASE + 4);
   });
 
   it('쓰기 링이 SIO 영역(0xd0000010)에서 돌아도 WRITE_ADDR는 양수로 읽힌다', () => {
     const { clock, cpu } = setup();
     cpu.writeUint32(SRC, 0x5);
     run(cpu, clock, { read: SRC, write: SIO_GPIO_OUT, count: 1, ringSize: 3, ringSel: true });
-    expect(cpu.readUint32(DMA_BASE + WRITE_ADDR)).toBe(SIO_GPIO_OUT + 4);
+    expect(writeAddr(cpu)).toBe(SIO_GPIO_OUT + 4);
   });
 });
