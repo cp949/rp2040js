@@ -1,4 +1,4 @@
-// I2C 마스터 전송 흐름을 확인한다: IC_ENABLE=0일 때 IC_DATA_CMD 쓰기, 주소 단계(7-bit 마스크·General Call·START BYTE), RESTART와 FIRST_DATA_BYTE.
+// I2C 마스터 전송 흐름을 확인한다: IC_ENABLE=0일 때 IC_DATA_CMD 쓰기, IC_TAR 상위 비트(SPECIAL·GC_OR_START)의 저장과 주소 선택, 주소 단계(7-bit 마스크·General Call·START BYTE), RESTART와 FIRST_DATA_BYTE.
 // 근거: 데이터시트 §4.3.6, §4.3.10.2.1, 표 475·477·503.
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -117,6 +117,42 @@ describe('RPI2C: IC_ENABLE=0일 때 IC_DATA_CMD 쓰기', () => {
     i2c.completeRead(0x42);
     rp2040.writeUint32(IC_ENABLE, 1);
     expect(writes).toEqual([]);
+  });
+});
+
+// 표 475: IC_TAR는 bit 11:0이다. bit 11 SPECIAL, bit 10 GC_OR_START, bit 9:0 주소.
+describe('RPI2C: IC_TAR bit 11:10', () => {
+  it('IC_TAR는 bit 11:0을 저장한다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(IC_TAR, 0xffffffff);
+    expect(rp2040.readUint32(IC_TAR)).toBe(0xfff);
+  });
+
+  // SPECIAL=0이면 GC_OR_START를 무시하고 IC_TAR를 그대로 쓴다(표 475)
+  it('SPECIAL=0이면 GC_OR_START를 켜도 연결 주소는 IC_TAR 주소에서 온다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const i2c = rp2040.i2c[0];
+    const addresses: number[] = [];
+    i2c.onConnect = (address) => {
+      addresses.push(address);
+      i2c.completeConnect(true);
+    };
+    i2c.onWriteByte = () => i2c.completeWrite(true);
+    rp2040.writeUint32(IC_TAR, 0x400 | 0x42);
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_DATA_CMD, 0x200 | 0x11); // STOP을 붙인 쓰기
+    expect(addresses).toEqual([0x42]);
+  });
+
+  // 표 475 SPECIAL=0: GC_OR_START를 무시하고 IC_TAR를 그대로 쓴다. 주소 0도 일반 7-bit 주소다.
+  it('SPECIAL=0이면 bit 9:0이 0이어도 일반 주소로 보고 NACK에 ABRT_7B_ADDR_NOACK를 세운다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(IC_TAR, 0x400); // 주소 0, GC_OR_START=1, SPECIAL=0
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_DATA_CMD, 0x11); // 기본 onConnect는 NACK한다
+    const source = rp2040.readUint32(IC_TX_ABRT_SOURCE);
+    expect(source & ABRT_7B_ADDR_NOACK).toBe(ABRT_7B_ADDR_NOACK);
+    expect(source & ABRT_GCALL_NOACK).toBe(0);
   });
 });
 

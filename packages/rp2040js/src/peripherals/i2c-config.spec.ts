@@ -3,7 +3,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   IC_RAW_INTR_STAT,
-  IC_DATA_CMD,
   IC_ENABLE,
   IC_CON,
   IC_STATUS,
@@ -19,12 +18,9 @@ import {
   IC_FS_SPKLEN,
   SPEED_SHIFT,
   SPEED_MASK,
-  IC_TX_ABRT_SOURCE,
-  ABRT_7B_ADDR_NOACK,
   IC_SDA_HOLD,
   IC_SLV_DATA_NACK_ONLY,
   IC_SDA_SETUP,
-  ABRT_GCALL_NOACK,
 } from '../../test-utils/i2c-test-utils.js';
 import { MockClock } from '../clock/mock-clock.js';
 import { RP2040 } from '../rp2040.js';
@@ -232,42 +228,6 @@ describe('RPI2C: IC_SDA_HOLD·IC_SDA_SETUP·IC_SLV_DATA_NACK_ONLY', () => {
     }
     rp2040.writeUint32(IC_SDA_HOLD, 0x00050000);
     expect(rp2040.readUint32(IC_SDA_HOLD)).toBe(0x00050000);
-  });
-});
-
-// 표 475: IC_TAR는 bit 11:0이다. bit 11 SPECIAL, bit 10 GC_OR_START, bit 9:0 주소.
-describe('RPI2C: IC_TAR bit 11:10', () => {
-  it('IC_TAR는 bit 11:0을 저장한다', () => {
-    const rp2040 = new RP2040(new MockClock());
-    rp2040.writeUint32(IC_TAR, 0xffffffff);
-    expect(rp2040.readUint32(IC_TAR)).toBe(0xfff);
-  });
-
-  // SPECIAL=0이면 GC_OR_START를 무시하고 IC_TAR를 그대로 쓴다(표 475)
-  it('SPECIAL=0이면 GC_OR_START를 켜도 연결 주소는 IC_TAR 주소에서 온다', () => {
-    const rp2040 = new RP2040(new MockClock());
-    const i2c = rp2040.i2c[0];
-    const addresses: number[] = [];
-    i2c.onConnect = (address) => {
-      addresses.push(address);
-      i2c.completeConnect(true);
-    };
-    i2c.onWriteByte = () => i2c.completeWrite(true);
-    rp2040.writeUint32(IC_TAR, 0x400 | 0x42);
-    rp2040.writeUint32(IC_ENABLE, 1);
-    rp2040.writeUint32(IC_DATA_CMD, 0x200 | 0x11); // STOP을 붙인 쓰기
-    expect(addresses).toEqual([0x42]);
-  });
-
-  // 표 475 SPECIAL=0: GC_OR_START를 무시하고 IC_TAR를 그대로 쓴다. 주소 0도 일반 7-bit 주소다.
-  it('SPECIAL=0이면 bit 9:0이 0이어도 일반 주소로 보고 NACK에 ABRT_7B_ADDR_NOACK를 세운다', () => {
-    const rp2040 = new RP2040(new MockClock());
-    rp2040.writeUint32(IC_TAR, 0x400); // 주소 0, GC_OR_START=1, SPECIAL=0
-    rp2040.writeUint32(IC_ENABLE, 1);
-    rp2040.writeUint32(IC_DATA_CMD, 0x11); // 기본 onConnect는 NACK한다
-    const source = rp2040.readUint32(IC_TX_ABRT_SOURCE);
-    expect(source & ABRT_7B_ADDR_NOACK).toBe(ABRT_7B_ADDR_NOACK);
-    expect(source & ABRT_GCALL_NOACK).toBe(0);
   });
 });
 
