@@ -433,3 +433,204 @@ describe('RPUSBController: 장치 모드 엔드포인트 버퍼', () => {
     expect(dev.buffStatus()).toBe(0);
   });
 });
+
+// 표 419·420(389쪽): ADDR_ENDP·ADDR_ENDP1..15의 예약 비트는 쓸 수 없다.
+// 표 424(390~391쪽): SIE_CTRL의 RESET_BUS·RESUME·STOP_TRANS·START_TRANS는 SC(쓰면 켜지고 스스로 지워짐)이다.
+describe('RPUSBController: 호스트 모드 주소 레지스터', () => {
+  const ADDR_ENDP = USBCTRL_REGS + 0x00;
+  const ADDR_ENDP1 = USBCTRL_REGS + 0x04;
+  const ADDR_ENDP15 = USBCTRL_REGS + 0x3c;
+
+  // 표 420: INTEP_PREAMBLE 26, INTEP_DIR 25, ENDPOINT 19:16, ADDRESS 6:0
+  const INT_EP_WRITABLE = 0x060f007f;
+  // 표 419: ENDPOINT 19:16, ADDRESS 6:0
+  const ADDR_ENDP_WRITABLE = 0x000f007f;
+
+  it('ADDR_ENDP1은 예약 비트를 저장하지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(ADDR_ENDP1, 0xffffffff);
+    expect(rp2040.readUint32(ADDR_ENDP1)).toBe(INT_EP_WRITABLE);
+  });
+
+  it('ADDR_ENDP15도 예약 비트를 저장하지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(ADDR_ENDP15, 0xffffffff);
+    expect(rp2040.readUint32(ADDR_ENDP15)).toBe(INT_EP_WRITABLE);
+  });
+
+  it('ADDR_ENDP1은 SET 별칭 쓰기에서도 예약 비트를 저장하지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(ADDR_ENDP1 + ATOMIC_SET, 0xffffffff);
+    expect(rp2040.readUint32(ADDR_ENDP1)).toBe(INT_EP_WRITABLE);
+  });
+
+  it('호스트 모드의 ADDR_ENDP는 예약 비트를 저장하지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(MAIN_CTRL, MAIN_CTRL_CONTROLLER_EN | MAIN_CTRL_HOST_NDEVICE);
+    rp2040.writeUint32(ADDR_ENDP, 0xffffffff);
+    expect(rp2040.readUint32(ADDR_ENDP)).toBe(ADDR_ENDP_WRITABLE);
+  });
+
+  it('장치 모드의 ADDR_ENDP는 예약 비트를 저장하지 않는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(ADDR_ENDP, 0xffffffff);
+    expect(rp2040.readUint32(ADDR_ENDP)).toBe(ADDR_ENDP_WRITABLE);
+  });
+
+  it('리셋하면 주소 레지스터가 0이 된다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(ADDR_ENDP1, 0xffffffff);
+    rp2040.reset();
+    expect(rp2040.readUint32(ADDR_ENDP1)).toBe(0);
+  });
+});
+
+describe('RPUSBController: 호스트 모드 SIE_CTRL의 SC 비트', () => {
+  const SIE_CTRL = USBCTRL_REGS + 0x4c;
+  const SIE_STATUS_ADDR = USBCTRL_REGS + 0x50;
+  const SIE_CTRL_START_TRANS = 1 << 0;
+  const SIE_CTRL_SEND_SETUP = 1 << 1;
+  const SIE_CTRL_RECEIVE_DATA = 1 << 3;
+  const SIE_CTRL_STOP_TRANS = 1 << 4;
+  const SIE_CTRL_PREAMBLE_EN = 1 << 6;
+  const SIE_CTRL_RESUME = 1 << 12;
+  const SIE_CTRL_RESET_BUS = 1 << 13;
+  const SC_BITS = SIE_CTRL_START_TRANS | SIE_CTRL_STOP_TRANS | SIE_CTRL_RESUME | SIE_CTRL_RESET_BUS;
+  const STATUS_TRANS_COMPLETE = 1 << 18;
+  const STATUS_RX_TIMEOUT = 1 << 27;
+  const TRANSACTION_NS = 5_000;
+
+  // 요청 횟수를 세는 장치. SETUP 요청이 몇 번 갔는지로 트랜잭션 시작을 센다.
+  function hostWithCountingDevice() {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    rp2040.writeUint32(MAIN_CTRL, MAIN_CTRL_CONTROLLER_EN | MAIN_CTRL_HOST_NDEVICE);
+    const counts = { setup: 0, reset: 0 };
+    const device: USBDevice = {
+      ...nakDevice(),
+      handleSetupPacket: () => {
+        counts.setup++;
+        return { status: 'ack' };
+      },
+      onReset: () => counts.reset++,
+    };
+    rp2040.usbCtrl.connectDevice(device);
+    return { clock, rp2040, counts };
+  }
+
+  const startSetup = (rp2040: RP2040) =>
+    rp2040.writeUint32(SIE_CTRL, SIE_CTRL_SEND_SETUP | SIE_CTRL_START_TRANS);
+  const sieCtrl = (rp2040: RP2040) => rp2040.readUint32(SIE_CTRL);
+
+  it('트랜잭션이 진행 중이면 START_TRANS가 1로 읽히고 끝나면 0이 된다', () => {
+    const { clock, rp2040 } = hostWithCountingDevice();
+    startSetup(rp2040);
+    expect(sieCtrl(rp2040) & SIE_CTRL_START_TRANS).toBe(SIE_CTRL_START_TRANS);
+    clock.advance(TRANSACTION_NS / 1000);
+    expect(sieCtrl(rp2040) & SIE_CTRL_START_TRANS).toBe(0);
+    expect(rp2040.readUint32(SIE_STATUS_ADDR) & STATUS_TRANS_COMPLETE).toBeTruthy();
+  });
+
+  it('진행 중에 다른 비트를 SET 별칭으로 써도 트랜잭션을 다시 시작하지 않는다', () => {
+    const { clock, rp2040, counts } = hostWithCountingDevice();
+    startSetup(rp2040);
+    rp2040.writeUint32(SIE_CTRL + ATOMIC_SET, SIE_CTRL_PREAMBLE_EN);
+    expect(counts.setup).toBe(1);
+    clock.advance(TRANSACTION_NS / 1000);
+    rp2040.writeUint32(SIE_CTRL + ATOMIC_SET, SIE_CTRL_PREAMBLE_EN);
+    expect(counts.setup).toBe(1);
+  });
+
+  it('진행 중에 START_TRANS 없이 SIE_CTRL을 써도 진행 중인 트랜잭션이 취소되지 않는다', () => {
+    const { clock, rp2040 } = hostWithCountingDevice();
+    startSetup(rp2040);
+    rp2040.writeUint32(SIE_CTRL, SIE_CTRL_SEND_SETUP);
+    expect(sieCtrl(rp2040) & SIE_CTRL_START_TRANS).toBe(SIE_CTRL_START_TRANS);
+    rp2040.writeUint32(SIE_CTRL + ATOMIC_CLEAR, SIE_CTRL_START_TRANS);
+    expect(sieCtrl(rp2040) & SIE_CTRL_START_TRANS).toBe(SIE_CTRL_START_TRANS);
+    clock.advance(TRANSACTION_NS / 1000);
+    expect(rp2040.readUint32(SIE_STATUS_ADDR) & STATUS_TRANS_COMPLETE).toBeTruthy();
+  });
+
+  it('끝난 뒤에는 START_TRANS를 다시 써서 새 트랜잭션을 시작할 수 있다', () => {
+    const { clock, rp2040, counts } = hostWithCountingDevice();
+    startSetup(rp2040);
+    clock.advance(TRANSACTION_NS / 1000);
+    startSetup(rp2040);
+    expect(counts.setup).toBe(2);
+  });
+
+  it('RESET_BUS는 장치를 한 번 리셋하고 0으로 읽히며 다른 쓰기가 다시 리셋하지 않는다', () => {
+    const { rp2040, counts } = hostWithCountingDevice();
+    rp2040.writeUint32(SIE_CTRL, SIE_CTRL_RESET_BUS);
+    expect(counts.reset).toBe(1);
+    expect(sieCtrl(rp2040) & SIE_CTRL_RESET_BUS).toBe(0);
+    rp2040.writeUint32(SIE_CTRL + ATOMIC_SET, SIE_CTRL_PREAMBLE_EN);
+    rp2040.writeUint32(SIE_CTRL, SIE_CTRL_PREAMBLE_EN);
+    expect(counts.reset).toBe(1);
+  });
+
+  it('RESUME은 쓰면 0으로 읽힌다', () => {
+    const { rp2040 } = hostWithCountingDevice();
+    rp2040.writeUint32(SIE_CTRL, SIE_CTRL_RESUME | SIE_CTRL_PREAMBLE_EN);
+    expect(sieCtrl(rp2040) & SC_BITS).toBe(0);
+    expect(sieCtrl(rp2040) & SIE_CTRL_PREAMBLE_EN).toBe(SIE_CTRL_PREAMBLE_EN);
+  });
+
+  it('STOP_TRANS는 진행 중인 트랜잭션을 멈추고 TRANS_COMPLETE 없이 START_TRANS를 지운다', () => {
+    const { clock, rp2040 } = hostWithCountingDevice();
+    startSetup(rp2040);
+    rp2040.writeUint32(SIE_CTRL + ATOMIC_SET, SIE_CTRL_STOP_TRANS);
+    expect(sieCtrl(rp2040) & SC_BITS).toBe(0);
+    clock.advance(TRANSACTION_NS / 1000);
+    expect(rp2040.readUint32(SIE_STATUS_ADDR) & STATUS_TRANS_COMPLETE).toBe(0);
+  });
+
+  it('진행 중인 트랜잭션이 없을 때 STOP_TRANS를 써도 0으로 읽히고 이후 시작을 막지 않는다', () => {
+    const { rp2040, counts } = hostWithCountingDevice();
+    rp2040.writeUint32(SIE_CTRL, SIE_CTRL_STOP_TRANS);
+    expect(sieCtrl(rp2040) & SC_BITS).toBe(0);
+    startSetup(rp2040);
+    expect(counts.setup).toBe(1);
+  });
+
+  it('장치가 없으면 RX_TIMEOUT을 올리고 START_TRANS를 지운다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(MAIN_CTRL, MAIN_CTRL_CONTROLLER_EN | MAIN_CTRL_HOST_NDEVICE);
+    startSetup(rp2040);
+    expect(rp2040.readUint32(SIE_STATUS_ADDR) & STATUS_RX_TIMEOUT).toBeTruthy();
+    expect(sieCtrl(rp2040) & SIE_CTRL_START_TRANS).toBe(0);
+  });
+
+  it('전송 종류 비트가 없으면 트랜잭션을 시작하지 않고 START_TRANS를 지운다', () => {
+    const { rp2040, counts } = hostWithCountingDevice();
+    rp2040.writeUint32(SIE_CTRL, SIE_CTRL_START_TRANS);
+    expect(sieCtrl(rp2040) & SIE_CTRL_START_TRANS).toBe(0);
+    expect(counts.setup).toBe(0);
+  });
+
+  it('장치 모드에서 쓴 START_TRANS는 남지 않아 호스트 모드로 바꾼 뒤 시작을 막지 않는다', () => {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    rp2040.writeUint32(SIE_CTRL, SIE_CTRL_SEND_SETUP | SIE_CTRL_START_TRANS);
+    expect(sieCtrl(rp2040) & SIE_CTRL_START_TRANS).toBe(0);
+    let setups = 0;
+    rp2040.writeUint32(MAIN_CTRL, MAIN_CTRL_CONTROLLER_EN | MAIN_CTRL_HOST_NDEVICE);
+    rp2040.usbCtrl.connectDevice({
+      ...nakDevice(),
+      handleSetupPacket: () => {
+        setups++;
+        return { status: 'ack' };
+      },
+    });
+    startSetup(rp2040);
+    expect(setups).toBe(1);
+  });
+
+  it('RECEIVE_DATA 트랜잭션도 끝나면 START_TRANS가 지워진다', () => {
+    const { clock, rp2040 } = hostWithCountingDevice();
+    rp2040.writeUint32(SIE_CTRL, SIE_CTRL_RECEIVE_DATA | SIE_CTRL_START_TRANS);
+    clock.advance(TRANSACTION_NS / 1000);
+    expect(sieCtrl(rp2040) & SIE_CTRL_START_TRANS).toBe(0);
+  });
+});

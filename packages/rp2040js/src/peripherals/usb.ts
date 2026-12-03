@@ -76,13 +76,23 @@ const SIM_TIMING = 1 << 31;
 const HOST_NDEVICE = 1 << 1;
 const CONTROLLER_EN = 1 << 0;
 
+// ADDR_ENDP 쓰기 가능 비트. 예약 비트는 저장하지 않는다.
+// 표 419(389쪽): ENDPOINT 19:16, ADDRESS 6:0
+const ADDR_ENDP_WRITE_MASK = 0x000f007f;
+// 표 420(389쪽): INTEP_PREAMBLE 26, INTEP_DIR 25, ENDPOINT 19:16, ADDRESS 6:0
+const INT_EP_ADDR_WRITE_MASK = 0x060f007f;
+
 // SIE_CTRL bits (host mode)
 const SIE_CTRL_RESET_BUS = 1 << 13;
+const SIE_CTRL_STOP_TRANS = 1 << 4;
 const SIE_CTRL_SOF_EN = 1 << 9;
 const SIE_CTRL_RECEIVE_DATA = 1 << 3;
 const SIE_CTRL_SEND_DATA = 1 << 2;
 const SIE_CTRL_SEND_SETUP = 1 << 1;
 const SIE_CTRL_START_TRANS = 1 << 0;
+// 표 424(390~391쪽)에서 SC(쓰면 켜지고 스스로 지워짐)가 아닌 RW 비트: 31:24, 18:15, 11:8, 6, 3:1.
+// 나머지는 예약이거나 SC라 저장하지 않는다. START_TRANS는 트랜잭션이 끝날 때까지만 따로 남긴다.
+const SIE_CTRL_RW_MASK = 0xff078f4e;
 
 // SIE_STATUS bits
 const SIE_DATA_SEQ_ERROR = 1 << 31;
@@ -371,7 +381,7 @@ export class RPUSBController extends BasePeripheral {
 
     switch (offset) {
       case ADDR_ENDP:
-        return this.hostMode ? this.devAddrCtrl : this.addrEndp & 0b1111000000001111111;
+        return this.hostMode ? this.devAddrCtrl : this.addrEndp;
       case MAIN_CTRL:
         return this.mainCtrl;
       case SOF_WR:
@@ -416,16 +426,16 @@ export class RPUSBController extends BasePeripheral {
     // Handle interrupt endpoint address registers (ADDR_ENDP1 through ADDR_ENDP15)
     if (offset >= ADDR_ENDP1 && offset <= ADDR_ENDP15 && (offset & 0x3) === 0) {
       const epIndex = (offset - ADDR_ENDP1) >> 2;
-      this.intEpAddrCtrl[epIndex] = value;
+      this.intEpAddrCtrl[epIndex] = value & INT_EP_ADDR_WRITE_MASK;
       return;
     }
 
     switch (offset) {
       case ADDR_ENDP:
         if (this.hostMode) {
-          this.devAddrCtrl = value;
+          this.devAddrCtrl = value & ADDR_ENDP_WRITE_MASK;
         } else {
-          this.addrEndp = value;
+          this.addrEndp = value & ADDR_ENDP_WRITE_MASK;
         }
         break;
       case MAIN_CTRL:
@@ -634,8 +644,17 @@ export class RPUSBController extends BasePeripheral {
     this.debug('USB device connected (full-speed)');
   }
 
+  /**
+   * 표 424의 SC 비트(RESET_BUS, RESUME, STOP_TRANS, START_TRANS)는 쓰면 동작하고 스스로 지워진다.
+   * 별칭 SET·XOR 쓰기는 읽은 값에 쓴 값을 합쳐 보내므로, 남아 있는 SC 비트가 다시 동작하면 안 된다.
+   * - RESET_BUS·STOP_TRANS: 즉시 처리하고 저장하지 않는다. RESUME은 원격 깨우기를 모델링하지 않아 저장하지 않는다.
+   * - START_TRANS: 트랜잭션이 진행 중일 때만 1로 남고, 이미 1이면 다시 쓰여도 새 트랜잭션을 시작하지 않는다.
+   *   0을 써도 진행 중인 트랜잭션은 멈추지 않는다(멈추려면 STOP_TRANS).
+   * - 같은 쓰기에 STOP_TRANS와 START_TRANS가 함께 오면 STOP_TRANS를 우선한다(데이터시트에 순서가 없어 가정).
+   */
   private handleSieCtrlWrite(value: number): void {
-    this.sieCtrl = value;
+    const running = this.sieCtrl & SIE_CTRL_START_TRANS;
+    this.sieCtrl = (value & SIE_CTRL_RW_MASK) | running;
 
     // Handle SOF enable/disable
     if (value & SIE_CTRL_SOF_EN && !this.sofEnabled) {
@@ -656,10 +675,21 @@ export class RPUSBController extends BasePeripheral {
       this.controlDataPid = 1; // Reset data toggle
     }
 
-    // Handle start transaction
-    if (value & SIE_CTRL_START_TRANS) {
+    if (value & SIE_CTRL_STOP_TRANS) {
+      this.stopHostTransaction();
+    } else if (value & SIE_CTRL_START_TRANS && !running) {
       this.startHostTransaction();
     }
+  }
+
+  /**
+   * 진행 중인 트랜잭션을 멈춘다. 트랜잭션의 DPRAM 반영과 BUFF_STATUS는 시작할 때 이미 끝났다.
+   * 여기서는 완료 알람을 취소해 TRANS_COMPLETE를 올리지 않고 START_TRANS를 지운다.
+   */
+  private stopHostTransaction(): void {
+    this.hostTransactionAlarm.cancel();
+    this.sieCtrl &= ~SIE_CTRL_START_TRANS;
+    this.debug('Host transaction stopped');
   }
 
   private scheduleSofPacket(): void {
@@ -774,6 +804,14 @@ export class RPUSBController extends BasePeripheral {
       this.sieStatusUpdated();
       return;
     }
+
+    // 전송 종류 비트가 없으면 보낼 패킷이 없다. START_TRANS를 남기지 않는다(가정).
+    if (!(this.sieCtrl & (SIE_CTRL_SEND_SETUP | SIE_CTRL_RECEIVE_DATA | SIE_CTRL_SEND_DATA))) {
+      return;
+    }
+
+    // 각 처리기가 완료 알람을 예약한다. 알람이 끝날 때 START_TRANS를 지운다.
+    this.sieCtrl |= SIE_CTRL_START_TRANS;
 
     // Determine transaction type
     if (this.sieCtrl & SIE_CTRL_SEND_SETUP) {
