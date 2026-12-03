@@ -789,3 +789,21 @@ describe('RPSPI: RX 오버런', () => {
     },
   );
 });
+
+// 데이터시트 §4.4 SSPCR0: SPO(비트 6)는 SSPCLKOUT 극성(CPOL), SPH(비트 7)는 위상(CPHA)이다.
+// 모드 번호는 Motorola SPI 관례(CPOL·CPHA = 0·0이 0, 0·1이 1, 1·0이 2, 1·1이 3)를 따른다(가정).
+describe('RPSPI: spiMode', () => {
+  const SPO = 1 << 6;
+  const SPH = 1 << 7;
+
+  it.each([
+    ['CPOL=0·CPHA=0', 0, 0],
+    ['CPOL=0·CPHA=1', 1, SPH],
+    ['CPOL=1·CPHA=0', 2, SPO],
+    ['CPOL=1·CPHA=1', 3, SPO | SPH],
+  ])('SSPCR0의 %s은 SPI 모드 %i다', (_name, mode, bits) => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(SSPCR0, bits);
+    expect(rp2040.spi[0].spiMode).toBe(mode);
+  });
+});
