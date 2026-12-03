@@ -455,3 +455,93 @@ describe('RPUSBController: 호스트 인터럽트 엔드포인트 폴링', () =>
     expect(host.calls.dataIn).toEqual([0x81]);
   });
 });
+
+describe('RPUSBController: 호스트 인터럽트 엔드포인트 여러 개', () => {
+  const ADDR_ENDP_BASE = USBCTRL_REGS + 0x04;
+
+  /** 인터럽트 엔드포인트 index(0~14)를 장치 주소 0의 엔드포인트 epNum IN으로 켜고 버퍼를 AVAILABLE로 만든다. */
+  function enableEndpoint(
+    host: ReturnType<typeof createHost>,
+    index: number,
+    epNum: number,
+    bufferOffset: number,
+  ) {
+    const { rp2040 } = host;
+    rp2040.writeUint32(INT_EP_CTRL, rp2040.readUint32(INT_EP_CTRL) | (1 << (index + 1)));
+    rp2040.writeUint32(ADDR_ENDP_BASE + index * 4, epNum << 16);
+    rp2040.writeUint32(DPRAM + HOST_INT_EP_CTRL_BASE + index * 8, bufferOffset);
+    rp2040.writeUint32(DPRAM + HOST_INT_EP_BUF_CTRL_BASE + index * 8, BUF_AVAILABLE);
+  }
+
+  it('엔드포인트 1은 ADDR_ENDP2, DPRAM 0x10·0x90, BUFF_STATUS 비트 4를 쓴다', () => {
+    const host = createHost({ dataIn: { status: 'ack', data: Uint8Array.from([5, 6]) } });
+    enableEndpoint(host, 1, 3, 0x300);
+    host.rp2040.writeUint32(SIE_CTRL, SIE_CTRL_SOF_EN);
+    host.clock.advance(SOF_US);
+    expect(host.calls.dataIn).toEqual([0x83]);
+    expect(Array.from(host.rp2040.usbDPRAM.slice(0x300, 0x302))).toEqual([5, 6]);
+    const bufCtrl = host.rp2040.readUint32(DPRAM + 0x90);
+    expect(bufCtrl & BUF_FULL).toBe(BUF_FULL);
+    expect(bufCtrl & BUF_LEN_MASK).toBe(2);
+    expect(host.rp2040.readUint32(BUFF_STATUS)).toBe(1 << 4);
+  });
+
+  it('엔드포인트 0과 1이 함께 켜져 있으면 한 SOF에서 둘 다 FULL이 되고 BUFF_STATUS 두 비트가 선다', () => {
+    const host = createHost({ dataIn: { status: 'ack', data: Uint8Array.from([7]) } });
+    enableEndpoint(host, 0, 1, 0x200);
+    enableEndpoint(host, 1, 2, 0x300);
+    host.rp2040.writeUint32(SIE_CTRL, SIE_CTRL_SOF_EN);
+    host.clock.advance(SOF_US);
+    expect(host.calls.dataIn).toEqual([0x81, 0x82]);
+    expect(host.rp2040.readUint32(BUFF_STATUS)).toBe((1 << 2) | (1 << 4));
+    expect(host.rp2040.readUint32(DPRAM + HOST_INT_EP_BUF_CTRL_BASE) & BUF_FULL).toBe(BUF_FULL);
+    expect(host.rp2040.readUint32(DPRAM + 0x90) & BUF_FULL).toBe(BUF_FULL);
+    expect(host.rp2040.usbDPRAM[0x200]).toBe(7);
+    expect(host.rp2040.usbDPRAM[0x300]).toBe(7);
+  });
+
+  it('장치가 STALL로 응답해도 인터럽트 엔드포인트는 STALL_REC와 BUFF_STATUS를 올리지 않고 버퍼를 그대로 둔다', () => {
+    const host = createHost({ dataIn: { status: 'stall' } });
+    enableEndpoint(host, 0, 1, 0x200);
+    host.rp2040.writeUint32(SIE_CTRL, SIE_CTRL_SOF_EN);
+    host.clock.advance(SOF_US * 2);
+    expect(host.calls.dataIn).toEqual([0x81, 0x81]);
+    expect(host.status() & STATUS_STALL_REC).toBe(0);
+    expect(host.rp2040.readUint32(INTR) & INTR_STALL).toBe(0);
+    expect(host.rp2040.readUint32(BUFF_STATUS)).toBe(0);
+    expect(host.rp2040.readUint32(DPRAM + HOST_INT_EP_BUF_CTRL_BASE)).toBe(BUF_AVAILABLE);
+  });
+});
+
+describe('RPUSBController: 호스트 IN의 예외와 리셋', () => {
+  it('장치가 데이터 없이 ACK하면 ack·BUFF_STATUS 없이 버퍼를 그대로 두고 트랜잭션만 끝낸다', () => {
+    const host = createHost({ dataIn: { status: 'ack' } });
+    expect(host.receive(64)).toBe(BUF_AVAILABLE | 64);
+    expect(host.status() & (STATUS_NAK_REC | STATUS_STALL_REC | STATUS_ACK_REC)).toBe(0);
+    expect(host.rp2040.readUint32(BUFF_STATUS)).toBe(0);
+    expect(host.status() & STATUS_TRANS_COMPLETE).toBe(STATUS_TRANS_COMPLETE);
+    expect(host.calls.dataIn).toEqual([0x80]);
+  });
+
+  it('트랜잭션 도중 칩을 리셋하면 완료 알람이 취소되고 컨트롤 전송 상태가 처음으로 돌아간다', () => {
+    const host = createHost({
+      setup: { status: 'ack', data: Uint8Array.from([1, 2, 3, 4]) },
+      dataIn: { status: 'ack', data: Uint8Array.from([9]) },
+    });
+    host.sendSetup(GET_DESCRIPTOR);
+    host.receive(2); // 대기 응답 [3, 4]가 남고 토글은 DATA0이다
+    host.rp2040.writeUint32(DPRAM + HOST_EPX_BUF_CTRL, BUF_AVAILABLE | 2);
+    host.transaction(SIE_CTRL_RECEIVE_DATA); // 진행 중
+    host.rp2040.reset();
+    host.clock.advance(TRANSACTION_US * 2);
+    expect(host.status() & STATUS_TRANS_COMPLETE).toBe(0);
+    expect(host.rp2040.readUint32(SIE_CTRL) & SIE_CTRL_START_TRANS).toBe(0);
+
+    host.rp2040.writeUint32(MAIN_CTRL, MAIN_CTRL_HOST);
+    host.calls.dataIn.length = 0;
+    const bufCtrl = host.receive(8);
+    expect(host.calls.dataIn).toEqual([0x80]); // 대기 응답이 아니라 장치의 IN 처리기로 간다
+    expect(bufCtrl & BUF_LEN_MASK).toBe(1);
+    expect(bufCtrl & BUF_DATA1_PID).toBe(BUF_DATA1_PID);
+  });
+});
