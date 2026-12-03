@@ -252,6 +252,23 @@ describe('RPUSBController: 장치 모드 엔드포인트 버퍼', () => {
     expect(dev.buffStatus()).toBe(1 << 3); // EP1_OUT
   });
 
+  it('endpointReadDone의 알람이 지나면 데이터를 버퍼에 채운 뒤에 onEndpointReadDone을 부른다', () => {
+    const dev = device();
+    configure(dev, 1, true);
+    dev.dpramWrite(bufferControl(1, true), BUF_AVAILABLE | 8);
+    const done: { endpoint: number; full: boolean }[] = [];
+    dev.rp2040.usbCtrl.onEndpointReadDone = (endpoint) =>
+      done.push({
+        endpoint,
+        full: !!(dev.dpramRead(bufferControl(1, true)) & BUF_FULL),
+      });
+
+    dev.rp2040.usbCtrl.endpointReadDone(1, new Uint8Array([1, 2]));
+    expect(done).toEqual([]); // 알람이 지나기 전에는 부르지 않는다
+    dev.clock.advance(10);
+    expect(done).toEqual([{ endpoint: 1, full: true }]);
+  });
+
   it('OUT 길이는 받은 길이와 요청 길이 중 작은 값이다', () => {
     const dev = device();
     configure(dev, 1, true);

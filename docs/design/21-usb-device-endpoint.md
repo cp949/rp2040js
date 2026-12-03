@@ -58,7 +58,7 @@ IN 데이터 단계가 있는 컨트롤 전송은 호스트가 길이 0 OUT 패�
 - `USBCDC`는 설정 디스크립터 데이터를 다 받으면 다음 SETUP을 바로 보내지 않는다. 장치가 EP0 OUT을 요청하면 `endpointReadDone(0, 길이 0)`으로 답한다. 요청이 데이터보다 먼저 오면 데이터를 받은 뒤에 답한다.
 - 다음 SETUP은 길이 0 패킷이 장치 엔드포인트에 전달된 뒤에 보낸다. 컨트롤러는 전달 직후 `onEndpointReadDone(endpoint)`를 부른다.
 - 길이 0 패킷이 전달되면 EP0 OUT의 AVAILABLE이 지워지고 FULL이 켜지며 BUFF_STATUS가 오른다. 다른 OUT 엔드포인트와 같은 규칙이다.
-- 길이 0 패킷이 전달된 시점에 SETUP_REC도 켜지므로 펌웨어의 인터럽트 처리기는 BUFF_STATUS와 SETUP_REC를 한 번에 본다. MicroPython, Kaluma, mcujs, PicoRuby(모두 TinyUSB)의 열거가 통과했다. 이 처리 순서에 의존하는 다른 펌웨어는 확인하지 않았다.
+- 길이 0 패킷이 전달된 시점에 다음 SETUP이 이어서 와 SETUP_REC도 켜진다. 그래서 펌웨어의 인터럽트 처리기는 BUFF_STATUS와 SETUP_REC를 한 번에 본다. MicroPython, Kaluma, mcujs, PicoRuby(모두 TinyUSB)의 열거가 통과했다. 이 처리 순서에 의존하는 다른 펌웨어는 확인하지 않았다.
 
 ## 끝난 버퍼 통지
 
@@ -98,9 +98,14 @@ IN 데이터 단계가 있는 컨트롤 전송은 호스트가 길이 0 OUT 패�
 - OUT 절반에 쓰는 DATA PID는 CPU가 쓴 값을 유지한다. 호스트가 보낸 PID를 모델링하지 않는다.
 - RESET_SEL은 쓰는 즉시 반영하고 비트를 지운다. 데이터시트는 전송이 끝날 때 지운다고 적는다.
 - 인터럽트 빈도 비트가 둘 다 켜졌을 때와 28번 비트의 "2개마다" 기준(buf1이 끝났을 때)은 표 416·424의 문장에서 고른 해석이다. 실물 칩과 대조하지 않았다. RESET_SEL을 매번 쓰는 펌웨어는 buf0만 계속 끝나므로 2버퍼마다 인터럽트가 한 번도 오르지 않는다.
-- 버스 리셋(`resetDevice`가 예약하는 `BUS_RESET`)은 엔드포인트의 버퍼 선택, 대기 중인 OUT 요청, 처리 대기 버퍼를 초기화하지 않는다. 데이터시트에서 버스 리셋이 버퍼 선택을 되돌린다는 서술을 찾지 못했다(§4.1.2.7.4는 선택이 컨트롤러 안에 있고 RESET_SEL로만 되돌린다고 적는다). 컨트롤러 리셋(`reset()`)만 초기화한다.
+- 버스 리셋(`resetDevice`가 예약하는 `BUS_RESET`)은 엔드포인트의 버퍼 선택, 대기 중인 OUT 요청, 처리 대기 버퍼를 초기화하지 않는다. 데이터시트에서 버스 리셋이 버퍼 선택을 되돌린다는 서술을 찾지 못했다(§4.1.2.7.4는 RESET_SEL이 설정되지 않으면 선택이 buffer 0과 1을 번갈아 간다고 적는다). 컨트롤러 리셋(`reset()`)만 초기화한다.
 - BUFF_CPU_SHOULD_HANDLE은 표 428이 값을 유지하는 시점을 적지 않는다. BUFF_STATUS 비트를 지워도 마지막 값을 유지한다. 2버퍼마다 인터럽트일 때는 "유효하지 않다"고 적혀 있으며 buf1의 번호 1이 들어간다.
 - OUT에서도 LAST_BUFF가 켜진 버퍼를 받으면 TRANS_COMPLETE를 올린다. 표 425는 "IN or OUT packet is sent"라고 적었다.
+- 준비를 거둔 뒤 다시 준비해도 이전 요청이 새 준비를 채운다. EP0 OUT에서 AVAILABLE|64를 쓰고, AVAILABLE을 뺀 값을 쓰고, 다시 AVAILABLE|0을 쓰면 `startRead`는 64로 한 번만 나간다. 호스트 응답은 새 준비에 들어간다. 길이와 PID를 먼저 쓰고 AVAILABLE을 나중에 켜는 2단계 쓰기에서 요청을 되풀이하지 않으려는 선택이다.
+- 상태 단계를 다루는 `USBCDC`는 wTotalLength보다 짧게 응답하는 장치를 열거하지 못한다. 받은 길이가 wTotalLength에 닿을 때까지 다음 단계로 가지 않아 열거가 멈춘다.
+- `USBCDC`는 EP0 IN의 길이 0 패킷을 상태 단계 ACK로 해석한다. 컨트롤 읽기의 데이터 단계가 길이 0 패킷으로 끝나는 경우와 구분하지 않는다. `USBCDC`는 정확히 wTotalLength를 요청해 영향이 없다.
+- 풀업만 껐다 켜는 재연결은 `onUSBEnabled`가 불리지 않는다. 이때 `setupAfterStatus`, `statusRequested`, `descriptorsSize`가 이전 열거의 값으로 남는다. `onUSBEnabled`는 MAIN_CTRL.CONTROLLER_EN을 쓸 때만 불린다.
+- 길이 0 패킷이 전달될 때 SETUP_REC와 EP0 OUT BUFF_STATUS가 같은 시각에 선다. 최신 TinyUSB(`dcd_rp2040_irq`)는 BUFF_STATUS를 SETUP_REQ보다 먼저 처리해 안전하다. SETUP을 먼저 처리하는 펌웨어는 방금 끝난 상태 단계를 새 SETUP의 일부로 오해할 수 있다(해석이며 확인하지 않았다). 실제 호스트는 두 사건 사이에 시간이 있으나, SETUP을 늦추는 모델은 넣지 않았다. 호스트 에뮬레이션의 단순화로 결정했다.
 
 ### 이 문서의 범위 밖 위반
 
