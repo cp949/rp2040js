@@ -31,6 +31,8 @@ const GPIO_HI_OE_CLR = 0x048; // QSPI output enable clear
 const GPIO_HI_OE_XOR = 0x04c; // QSPI output enable XOR
 
 const GPIO_MASK = 0x3fffffff;
+// 표 29~36(50~51쪽): GPIO_HI_OUT·GPIO_HI_OE와 별칭은 QSPI IO0..5, 비트 5:0만 쓴다.
+const GPIO_HI_MASK = 0x3f;
 
 // 코어 간 FIFO(§2.3.1.4, 표 37~39)
 const FIFO_ST = 0x050;
@@ -315,28 +317,28 @@ export class RPSIO {
         this.gpioOutputEnable ^= value & GPIO_MASK;
         break;
       case GPIO_HI_OUT:
-        this.qspiGpioValue = value & GPIO_MASK;
+        this.qspiGpioValue = value & GPIO_HI_MASK;
         break;
       case GPIO_HI_OUT_SET:
-        this.qspiGpioValue |= value & GPIO_MASK;
+        this.qspiGpioValue |= value & GPIO_HI_MASK;
         break;
       case GPIO_HI_OUT_CLR:
         this.qspiGpioValue &= ~value;
         break;
       case GPIO_HI_OUT_XOR:
-        this.qspiGpioValue ^= value & GPIO_MASK;
+        this.qspiGpioValue ^= value & GPIO_HI_MASK;
         break;
       case GPIO_HI_OE:
-        this.qspiGpioOutputEnable = value & GPIO_MASK;
+        this.qspiGpioOutputEnable = value & GPIO_HI_MASK;
         break;
       case GPIO_HI_OE_SET:
-        this.qspiGpioOutputEnable |= value & GPIO_MASK;
+        this.qspiGpioOutputEnable |= value & GPIO_HI_MASK;
         break;
       case GPIO_HI_OE_CLR:
         this.qspiGpioOutputEnable &= ~value;
         break;
       case GPIO_HI_OE_XOR:
-        this.qspiGpioOutputEnable ^= value & GPIO_MASK;
+        this.qspiGpioOutputEnable ^= value & GPIO_HI_MASK;
         break;
       default:
         this.rp2040.logger.warn(
