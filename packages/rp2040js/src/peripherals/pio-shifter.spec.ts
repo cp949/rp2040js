@@ -2,13 +2,12 @@
 // SHIFTCTRL은 가변 변수로, FIFO는 PioFifoPair로 둔다. Vitest의 Node 환경에서 실행한다.
 // 규칙은 docs/design/04-pio-timing.md의 "명령 사이클 규칙", 명령 단위 동작은 pio.spec.ts가 확인한다.
 import { describe, expect, it } from 'vitest';
+import { IN_SHIFTDIR, OUT_SHIFTDIR } from '../../test-utils/pio-test-utils.js';
 import { FDEBUG_TXSTALL, PioFifoPair } from './pio-fifo.js';
 import { PioShifter } from './pio-shifter.js';
 
 const AUTOPUSH = 1 << 16;
 const AUTOPULL = 1 << 17;
-const IN_SHIFTDIR = 1 << 18;
-const OUT_SHIFTDIR = 1 << 19;
 const pushThresh = (n: number) => n << 20;
 const pullThresh = (n: number) => n << 25;
 

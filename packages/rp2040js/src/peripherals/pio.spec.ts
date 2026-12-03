@@ -1,5 +1,66 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestDriver } from '../../test-utils/create-test-driver.js';
+import {
+  CTRL,
+  FSTAT,
+  FLEVEL,
+  TXF0,
+  RXF0,
+  IRQ,
+  INSTR_MEM0,
+  INSTR_MEM1,
+  INSTR_MEM2,
+  INSTR_MEM3,
+  INSTR_MEM4,
+  INSTR_MEM5,
+  SM0_SHIFTCTRL,
+  SM0_EXECCTRL,
+  SM0_ADDR,
+  SM0_INSTR,
+  SM0_PINCTRL,
+  SM1_ADDR,
+  SM2_ADDR,
+  SM3_ADDR,
+  SM2_INSTR,
+  INTR,
+  IRQ0_INTE,
+  FDEBUG,
+  NVIC_ISPR,
+  NVIC_ICPR,
+  PIO_IRQ0,
+  INTR_SM0_RXNEMPTY,
+  INTR_SM0_TXNFULL,
+  TX0_SHIFT,
+  RX0_SHIFT,
+  FSTAT_RXFULL,
+  FSTAT_RXEMPTY,
+  FSTAT_TXFULL,
+  FSTAT_TXEMPTY,
+  FJOIN_RX,
+  FJOIN_TX,
+  IN_SHIFTDIR,
+  OUT_SHIFTDIR,
+  SHIFTCTRL_AUTOPULL,
+  SHIFTCTRL_AUTOPUSH,
+  SHIFTCTRL_PULL_THRESH_SHIFT,
+  SHIFTCTRL_PUSH_THRESH_SHIFT,
+  EXECCTRL_EXEC_STALLED,
+  EXECCTRL_STATUS_SEL,
+  EXECCTRL_WRAP_BOTTOM_SHIFT,
+  EXECCTRL_WRAP_TOP_SHIFT,
+  EXECCTRL_STATUS_N_SHIFT,
+  FDEBUG_TXSTALL,
+  FDEBUG_RXSTALL,
+  FDEBUG_TXOVER,
+  FDEBUG_RXUNDER,
+  DBG_PADOUT,
+  DBG_PADOE,
+  SET_COUNT_SHIFT,
+  SET_COUNT_BASE,
+  OUT_COUNT_SHIFT,
+  VALID_PINS_MASK,
+  pioCpuHelpers,
+} from '../../test-utils/pio-test-utils.js';
 import { ICortexTestDriver } from '../../test-utils/test-driver.js';
 import { MockClock } from '../clock/mock-clock.js';
 import { SimulationClock } from '../clock/simulation-clock.js';
@@ -50,81 +111,6 @@ import {
 } from '../utils/pio-assembler.js';
 import { DREQChannel } from './dma.js';
 
-const CTRL = 0x50200000;
-const FSTAT = 0x50200004;
-const FLEVEL = 0x5020000c;
-const TXF0 = 0x50200010;
-const RXF0 = 0x50200020;
-const IRQ = 0x50200030;
-const INSTR_MEM0 = 0x50200048;
-const INSTR_MEM1 = 0x5020004c;
-const INSTR_MEM2 = 0x50200050;
-const INSTR_MEM3 = 0x50200054;
-const INSTR_MEM4 = 0x50200058;
-const INSTR_MEM5 = 0x5020005c;
-const SM0_SHIFTCTRL = 0x502000d0;
-const SM0_EXECCTRL = 0x502000cc;
-const SM0_ADDR = 0x502000d4;
-const SM0_INSTR = 0x502000d8;
-const SM0_PINCTRL = 0x502000dc;
-const SM1_ADDR = 0x502000ec;
-const SM2_ADDR = 0x50200104;
-const SM3_ADDR = 0x5020011c;
-const SM2_INSTR = 0x50200108;
-const INTR = 0x50200128;
-const IRQ0_INTE = 0x5020012c;
-const FDEBUG = 0x50200008; // Debug register
-
-const NVIC_ISPR = 0xe000e200;
-const NVIC_ICPR = 0xe000e280;
-
-// Interrupt flags
-const PIO_IRQ0 = 1 << 7;
-const INTR_SM0_RXNEMPTY = 1 << 0;
-const INTR_SM0_TXNFULL = 1 << 4;
-
-// SHIFTs for FLEVEL
-const TX0_SHIFT = 0;
-const RX0_SHIFT = 4;
-
-// FSTAT bits (SM0)
-const FSTAT_RXFULL = 1 << 0;
-const FSTAT_RXEMPTY = 1 << 8;
-const FSTAT_TXFULL = 1 << 16;
-const FSTAT_TXEMPTY = 1 << 24;
-
-// SM0_SHIFTCTRL bits (표 392: bit 31 = FJOIN_RX, bit 30 = FJOIN_TX)
-const FJOIN_RX = (1 << 31) >>> 0;
-const FJOIN_TX = 1 << 30;
-const IN_SHIFTDIR = 1 << 18;
-const OUT_SHIFTDIR = 1 << 19;
-const SHIFTCTRL_AUTOPULL = 1 << 17;
-const SHIFTCTRL_AUTOPUSH = 1 << 16;
-const SHIFTCTRL_PULL_THRESH_SHIFT = 25;
-const SHIFTCTRL_PUSH_THRESH_SHIFT = 20;
-
-// EXECCTRL bits:
-const EXECCTRL_EXEC_STALLED = 1 << 31;
-const EXECCTRL_STATUS_SEL = 1 << 4;
-const EXECCTRL_WRAP_BOTTOM_SHIFT = 7;
-const EXECCTRL_WRAP_TOP_SHIFT = 12;
-const EXECCTRL_STATUS_N_SHIFT = 0;
-
-// FDEBUG bits
-const FDEBUG_TXSTALL = 1 << 24;
-const FDEBUG_RXSTALL = 1 << 0;
-const FDEBUG_TXOVER = 1 << 16;
-const FDEBUG_RXUNDER = 1 << 8;
-
-const DBG_PADOUT = 0x5020003c;
-const DBG_PADOE = 0x50200040;
-
-const SET_COUNT_SHIFT = 26;
-const SET_COUNT_BASE = 5;
-const OUT_COUNT_SHIFT = 20;
-
-const VALID_PINS_MASK = 0x3fffffff;
-
 describe('PIO', () => {
   let cpu: ICortexTestDriver;
 
@@ -136,21 +122,7 @@ describe('PIO', () => {
     await cpu.tearDown();
   });
 
-  // 이전 구현은 CTRL 쓰기가 상태 머신을 최대 1000스텝 동기 실행했다. 같은 만큼 가상 시계를 진행한다(분주비 1).
-  async function enableSM0() {
-    await cpu.writeUint32(CTRL, 1);
-    await cpu.advanceClock(1000);
-  }
-
-  async function resetStateMachines() {
-    await cpu.writeUint32(CTRL, 0xf0);
-    await cpu.writeUint32(SM0_INSTR, pioJMP(PIO_COND_ALWAYS, 0)); // Jump machine 0 to address 0
-    // Clear FIFOs
-    await cpu.writeUint32(SM0_SHIFTCTRL, FJOIN_TX);
-    // Values at reset
-    await cpu.writeUint32(SM0_SHIFTCTRL, IN_SHIFTDIR | OUT_SHIFTDIR);
-    await cpu.writeUint32(SM0_PINCTRL, 5 << SET_COUNT_SHIFT);
-  }
+  const { enableSM0, resetStateMachines } = pioCpuHelpers(() => cpu);
 
   it('should execute a `SET PINS` instruction correctly', async () => {
     // SET PINS, 13
@@ -1213,6 +1185,7 @@ describe('PIO', () => {
       rp2040.pio[0].stop();
     });
   });
+
   // 상태 머신 한 사이클을 `pio.step()` 한 번으로 진행한다. CTRL을 쓰면 실행 루프가 돌아 사이클 수를 셀 수 없으므로
   // SM_ENABLE 대신 `enabled`를 직접 켠다.
   describe('명령 사이클 규칙 (§3.2.2, §3.2.4, §3.4.5.2)', () => {
@@ -1366,6 +1339,7 @@ describe('PIO', () => {
       expect(sm1.y).toBe(1);
     });
   });
+
   // 가상 시계를 clk_sys 사이클 단위로 진행해 분주기를 확인한다. 상태 머신은 `JMP X--` 제자리 루프를 돌아
   // 틱 수를 X의 감소량으로 센다.
   describe('분주기와 가상 시계 구동 (§3.5.5)', () => {
