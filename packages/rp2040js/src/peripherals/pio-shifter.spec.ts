@@ -2,7 +2,7 @@
 // SHIFTCTRL은 가변 변수로, FIFO는 PioFifoPair로 둔다. Vitest의 Node 환경에서 실행한다.
 // 규칙은 docs/design/04-pio-timing.md의 "명령 사이클 규칙", 명령 단위 동작은 pio.spec.ts가 확인한다.
 import { describe, expect, it } from 'vitest';
-import { PioFifoPair } from './pio-fifo.js';
+import { FDEBUG_TXSTALL, PioFifoPair } from './pio-fifo.js';
 import { PioShifter } from './pio-shifter.js';
 
 const AUTOPUSH = 1 << 16;
@@ -92,6 +92,15 @@ describe('PioShifter: shiftIn()', () => {
     left.shiftIn(0x5, 4);
     expect(left.isr >>> 0).toBe(0xa55);
     expect([right.isrCount, left.isrCount]).toEqual([12, 12]);
+  });
+
+  it('IN은 비트 수 위의 소스 비트를 버린다', () => {
+    const left = setup(0).shifter;
+    left.shiftIn(0xffffffff, 4);
+    expect(left.isr >>> 0).toBe(0xf);
+    const right = setup(IN_SHIFTDIR).shifter;
+    right.shiftIn(0xffffffff, 4);
+    expect(right.isr >>> 0).toBe(0xf0000000);
   });
 
   it('비트 수 0은 32비트로 ISR 전체를 바꾸고, 카운트는 32에서 포화한다', () => {
@@ -189,17 +198,19 @@ describe('PioShifter: pull()', () => {
     expect([shifter.osr, shifter.osrCount]).toEqual([0xabcd, 0]);
   });
 
-  it('TX FIFO가 비면 block은 멈춤을 알리고 카운트를 0으로 둔다', () => {
-    const { shifter } = setup();
+  it('TX FIFO가 비면 block은 멈춤을 알리고 카운트를 0으로 두며 TXSTALL을 세운다', () => {
+    const { shifter, fifos } = setup();
     shifter.osr = 0x55;
     expect(shifter.pull(true, false, 9)).toBe(true);
     expect([shifter.osr, shifter.osrCount]).toEqual([0x55, 0]);
+    expect(fifos.fdebug & FDEBUG_TXSTALL).not.toBe(0);
   });
 
-  it('TX FIFO가 비면 non-blocking은 x를 OSR에 복사한다', () => {
-    const { shifter } = setup();
+  it('TX FIFO가 비면 non-blocking은 x를 OSR에 복사하고 TXSTALL을 세우지 않는다', () => {
+    const { shifter, fifos } = setup();
     expect(shifter.pull(false, false, 9)).toBe(false);
     expect([shifter.osr, shifter.osrCount]).toEqual([9, 0]);
+    expect(fifos.fdebug & FDEBUG_TXSTALL).toBe(0);
   });
 
   it('ifEmpty와 autopull barrier는 카운트가 임계값 미만이면 아무것도 바꾸지 않는다', () => {
