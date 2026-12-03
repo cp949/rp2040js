@@ -669,9 +669,10 @@ export class CortexM0Core {
         }
         break;
 
+      // 구현하지 않은 SYSm에 쓰는 MSR은 값을 버린다. 반환값은 없다.
       default:
-        this.logger.warn(LOG_NAME, `MRS with unimplemented SYSm value: ${sysm}`);
-        return 0;
+        this.logger.warn(LOG_NAME, `MSR with unimplemented SYSm value: ${sysm}`);
+        break;
     }
   }
 
