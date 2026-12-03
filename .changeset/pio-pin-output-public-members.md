@@ -12,3 +12,4 @@ PIO의 핀 출력 래치와 OUT_STICKY 창을 `RPPIO.pins`로 모으면서 공�
 - 공개 멤버를 더했다.
   - `RPPIO.pins`: 핀 레벨·방향 래치, OUT_STICKY 창, 변경 핀 알림을 가진 `PioPinOutput`
 - `RPPIO.pinValues`, `RPPIO.pinDirections`는 `RPPIO.pins`의 래치를 읽고 쓰는 접근자로 남는다. 읽고 쓰는 값은 같다.
+- `StateMachine.reset()`은 sticky 창을 지우지 않는다. 블록 리셋(`RPPIO.reset()`)이 지운다.
