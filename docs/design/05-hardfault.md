@@ -4,15 +4,15 @@
 
 ## 진입 조건
 
-| 원인                                           | 판단                                                                                   |
-| ---------------------------------------------- | -------------------------------------------------------------------------------------- |
-| 정의되지 않은 16·32비트 인코딩                 | `executeInstruction()`의 마지막 `else`. ARMv6-M 명령 인코딩 표에 없는 모든 인코딩이다. |
-| UDF(T1 `0xdexx`, T2 `UDF.W`)                   | 정의되지 않은 명령과 같은 경로다. `onBreak`를 부르지 않는다.                           |
-| 코어 명령이 낸 버스 폴트 접근                  | 명령 시작과 끝의 `RP2040.busFaults`가 다르면 그 명령이 낸 폴트다.                      |
-| 32비트 접근(LDR·STR·LDMIA·STMIA)의 비정렬 주소 | 코어의 `readUint32`·`writeUint32`가 접근하지 않고 `busFaults`를 올린다.                |
-| LDRH·LDRSH·STRH의 홀수 주소 접근               | 코어가 접근하지 않고 `busFaults`를 올린다. ARMv6-M은 비정렬 접근이 항상 폴트다.        |
-| SVC를 받을 수 없는 실행 우선순위               | 실행 우선순위가 SVCall 우선순위보다 높거나 같으면 pending 대신 HardFault로 올린다.     |
-| 예외 진입 중 벡터 읽기·스택 프레임 쓰기 폴트   | `exceptionEntry()`가 같은 카운터를 본다. 승격 규칙은 아래 lockup 절에 있다.            |
+| 원인                                           | 판단                                                                                                                                                           |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 정의되지 않은 16·32비트 인코딩                 | `executeInstruction()`이 부르는 `executeGroup0`~`executeGroupf`의 마지막 `else`(`raiseUndefinedInstruction()`). ARMv6-M 명령 인코딩 표에 없는 모든 인코딩이다. |
+| UDF(T1 `0xdexx`, T2 `UDF.W`)                   | 정의되지 않은 명령과 같은 경로다. `onBreak`를 부르지 않는다.                                                                                                   |
+| 코어 명령이 낸 버스 폴트 접근                  | 명령 시작과 끝의 `RP2040.busFaults`가 다르면 그 명령이 낸 폴트다.                                                                                              |
+| 32비트 접근(LDR·STR·LDMIA·STMIA)의 비정렬 주소 | 코어의 `readUint32`·`writeUint32`가 접근하지 않고 `busFaults`를 올린다.                                                                                        |
+| LDRH·LDRSH·STRH의 홀수 주소 접근               | 코어가 접근하지 않고 `busFaults`를 올린다. ARMv6-M은 비정렬 접근이 항상 폴트다.                                                                                |
+| SVC를 받을 수 없는 실행 우선순위               | 실행 우선순위가 SVCall 우선순위보다 높거나 같으면 pending 대신 HardFault로 올린다.                                                                             |
+| 예외 진입 중 벡터 읽기·스택 프레임 쓰기 폴트   | `exceptionEntry()`가 같은 카운터를 본다. 승격 규칙은 아래 lockup 절에 있다.                                                                                    |
 
 - SVC 승격은 `executionPriority(true) <= SVCall 우선순위`이다. PRIMASK=1, 같은 우선순위 처리기 안, SVCall보다 높은 우선순위 처리기 안이 해당한다. HardFault·NMI 처리기 안은 lockup이다. 스레드 모드에서 PRIMASK가 0이면 승격하지 않는다.
 - 승격한 SVC의 ReturnAddress는 SVC 명령 자신이다. 폴트로 보고 `raiseHardFault(opcodePC, …)`를 쓴다.
