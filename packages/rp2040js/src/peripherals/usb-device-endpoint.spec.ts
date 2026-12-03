@@ -25,7 +25,8 @@ const IN_CONTROL = 0x08;
 type HostEvent =
   | { type: 'write'; data: number[] }
   | { type: 'read'; length: number }
-  | { type: 'done'; out: boolean; buffer: number };
+  | { type: 'done'; out: boolean; buffer: number }
+  | { type: 'complete' };
 
 /** DPRAM 4KB와 호스트 동작 기록을 갖춘 시험용 환경 */
 function setup(
@@ -52,6 +53,7 @@ function setup(
     startRead: (_endpoint, length) => events.push({ type: 'read', length }),
     scheduleWrite: (_endpoint, buffer) => events.push({ type: 'write', data: [...buffer] }),
     bufferDone: (_endpoint, out, buffer) => events.push({ type: 'done', out, buffer }),
+    transferComplete: () => events.push({ type: 'complete' }),
     sieControl: () => options.sieControl ?? 0,
     debug: () => {},
   };
@@ -501,5 +503,50 @@ describe('UsbDeviceEndpoint: 인터럽트 빈도', () => {
       env.writeBufferControl(both);
       expect(writes(env.events)).toHaveLength(1);
     });
+  });
+});
+
+describe('UsbDeviceEndpoint: LAST_BUFF와 전송 완료', () => {
+  const completes = (events: HostEvent[]) => events.filter((event) => event.type === 'complete');
+
+  it('IN: LAST_BUFF가 켜진 버퍼를 보내면 전송 완료를 알린다', () => {
+    const env = setup();
+    env.writeBufferControl(AVAILABLE0 | FULL0 | LAST0 | 1);
+    expect(completes(env.events)).toHaveLength(1);
+  });
+
+  it('IN: LAST_BUFF가 없으면 알리지 않는다', () => {
+    const env = setup();
+    env.writeBufferControl(AVAILABLE0 | FULL0 | 1);
+    expect(completes(env.events)).toHaveLength(0);
+  });
+
+  it('IN 이중 버퍼: buf1에만 LAST_BUFF가 있으면 buf1을 보낼 때 한 번 알린다', () => {
+    const env = setup({ doubleBuffered: true });
+    env.writeBufferControl(AVAILABLE0 | FULL0 | 1);
+    expect(completes(env.events)).toHaveLength(0);
+    env.writeBufferControl((AVAILABLE1 | FULL1 | LAST1 | (1 << 16)) >>> 0);
+    expect(completes(env.events)).toHaveLength(1);
+  });
+
+  it('OUT: LAST_BUFF가 켜진 버퍼를 받으면 전송 완료를 알린다', () => {
+    const env = setup({ out: true });
+    env.writeBufferControl(AVAILABLE0 | LAST0 | 8);
+    expect(completes(env.events)).toHaveLength(0);
+    env.endpoint.readDone(new Uint8Array([1]));
+    expect(completes(env.events)).toHaveLength(1);
+  });
+
+  it('OUT: LAST_BUFF가 없으면 알리지 않는다', () => {
+    const env = setup({ out: true });
+    env.writeBufferControl(AVAILABLE0 | 8);
+    env.endpoint.readDone(new Uint8Array([1]));
+    expect(completes(env.events)).toHaveLength(0);
+  });
+
+  it('BUFF_STATUS 인터럽트가 꺼져 있어도 전송 완료는 알린다', () => {
+    const env = setup({ interrupt: 'none' });
+    env.writeBufferControl(AVAILABLE0 | FULL0 | LAST0 | 1);
+    expect(completes(env.events)).toHaveLength(1);
   });
 });

@@ -390,6 +390,24 @@ describe('RPUSBController: 장치 모드 엔드포인트 버퍼', () => {
     expect(dev.buffStatus()).toBe(0);
   });
 
+  it('LAST_BUFF가 켜진 IN 버퍼를 보내면 SIE_STATUS.TRANS_COMPLETE와 INTR.TRANS_COMPLETE가 올라간다', () => {
+    const SIE_TRANS_COMPLETE = 1 << 18;
+    const INTR_TRANS_COMPLETE = 1 << 3;
+    const LAST_BUFF = 1 << 14;
+    const dev = device();
+    configure(dev, 1, false);
+    dev.dpramWrite(bufferControl(1, false), BUF_AVAILABLE | BUF_FULL | 1);
+    expect(dev.rp2040.readUint32(SIE_STATUS) & SIE_TRANS_COMPLETE).toBe(0);
+
+    dev.dpramWrite(bufferControl(1, false), BUF_AVAILABLE | BUF_FULL | LAST_BUFF | 1);
+    expect(dev.rp2040.readUint32(SIE_STATUS) & SIE_TRANS_COMPLETE).toBe(SIE_TRANS_COMPLETE);
+    expect(dev.rp2040.readUint32(INTR) & INTR_TRANS_COMPLETE).toBe(INTR_TRANS_COMPLETE);
+
+    dev.rp2040.writeUint32(SIE_STATUS, SIE_TRANS_COMPLETE);
+    expect(dev.rp2040.readUint32(SIE_STATUS) & SIE_TRANS_COMPLETE).toBe(0);
+    expect(dev.rp2040.readUint32(INTR) & INTR_TRANS_COMPLETE).toBe(0);
+  });
+
   it('AVAILABLE 없이 쓴 버퍼 제어 값은 전송을 시작하지 않는다', () => {
     const dev = device();
     configure(dev, 1, false);

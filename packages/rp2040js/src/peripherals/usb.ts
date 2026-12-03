@@ -301,6 +301,10 @@ export class RPUSBController extends BasePeripheral {
       scheduleWrite: (endpoint, buffer) =>
         this.endpointWriteAlarms[endpoint].schedule(buffer, this.writeDelayMicroseconds * 1000),
       bufferDone: (endpoint, out, buffer) => this.indicateBufferReady(endpoint, out, buffer),
+      transferComplete: () => {
+        this.sieStatus |= SIE_TRANS_COMPLETE;
+        this.sieStatusUpdated();
+      },
       sieControl: () => this.sieCtrl,
       debug: (message) => this.debug(message),
     };
@@ -567,6 +571,7 @@ export class RPUSBController extends BasePeripheral {
     } else {
       // Device mode interrupt mapping
       const intRegisterMap = [
+        [SIE_TRANS_COMPLETE, INTR_TRANS_COMPLETE],
         [SIE_SETUP_REC, INTR_SETUP_REQ],
         [SIE_RESUME, INTR_DEV_RESUME_FROM_HOST],
         [SIE_SUSPENDED, INTR_DEV_SUSPEND],

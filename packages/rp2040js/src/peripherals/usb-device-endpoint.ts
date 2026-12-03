@@ -40,6 +40,8 @@ export interface UsbEndpointHost {
   scheduleWrite(endpoint: number, buffer: Uint8Array): void;
   /** 끝난 버퍼 `buffer`(0 또는 1)를 CPU가 처리하도록 BUFF_STATUS와 BUFF_CPU_SHOULD_HANDLE에 반영한다. */
   bufferDone(endpoint: number, out: boolean, buffer: number): void;
+  /** LAST_BUFF가 켜진 버퍼가 끝났다. SIE_STATUS.TRANS_COMPLETE를 올린다. */
+  transferComplete(): void;
   /** SIE_CTRL 값. EP0은 엔드포인트 제어 레지스터가 없어 여기서 버퍼 구성과 인터럽트 빈도를 받는다. */
   sieControl(): number;
   debug(message: string): void;
@@ -150,6 +152,9 @@ export class UsbDeviceEndpoint {
       const buffer = this.dpram.slice(bufferOffset, length);
       this.host.scheduleWrite(this.endpoint, buffer);
       this.markDone(this.select);
+      if (half & USB_BUF_CTRL_LAST_BUFF) {
+        this.host.transferComplete();
+      }
       if (doubleBuffered) {
         this.select ^= 1;
       }
@@ -210,6 +215,9 @@ export class UsbDeviceEndpoint {
       this.select ^= 1;
     }
     this.markDone(finished);
+    if (half & USB_BUF_CTRL_LAST_BUFF) {
+      this.host.transferComplete();
+    }
     // 이중 버퍼에서 다른 절반이 이미 준비돼 있으면 이어서 청한다.
     this.armRead();
   }
