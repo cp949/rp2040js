@@ -1,11 +1,8 @@
 import type { IAlarm, IClock } from '../clock/clock.js';
 
-/**
- * PIO의 가상 시계와 clk_sys 사이클을 잇는 분주기와 구동기.
- *
- * 규칙은 docs/design/04-pio-timing.md의 "사이클 모델"에 있다.
- * 칩 모델과 `StateMachine`을 import하지 않고 가상 시계, clk_sys 주파수 조회, 머신 목록만 받는다.
- */
+// PIO의 가상 시계와 clk_sys 사이클을 잇는 분주기와 구동기.
+// 규칙은 docs/design/04-pio-timing.md의 "사이클 모델"에 있다.
+// 칩 모델과 `StateMachine`을 import하지 않고 가상 시계, clk_sys 주파수 조회, 머신 목록만 받는다.
 
 /** CLKDIV 한 비트를 1/256 clk_sys 사이클로 환산한 분주기 단위 */
 const DIVIDER_UNIT = 256;

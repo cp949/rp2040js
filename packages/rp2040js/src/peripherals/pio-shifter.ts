@@ -1,12 +1,9 @@
 import type { PioFifoPair } from './pio-fifo.js';
 
-/**
- * 상태 머신 하나의 시프트 유닛. ISR·OSR·두 카운트와 IN·OUT·PUSH·PULL·autopush·autopull 규칙을 가진다.
- *
- * 규칙은 docs/design/04-pio-timing.md의 "명령 사이클 규칙"에 있다.
- * 칩 모델과 상태 머신을 import하지 않고 SHIFTCTRL 값과 FIFO 한 쌍만 받는다.
- * 멈춤(wait·waitType)과 PC·딜레이는 상태 머신이 맡는다. 이 module은 멈춰야 하는지만 돌려준다.
- */
+// 상태 머신 하나의 시프트 유닛. ISR·OSR·두 카운트와 IN·OUT·PUSH·PULL·autopush·autopull 규칙을 가진다.
+// 규칙은 docs/design/04-pio-timing.md의 "명령 사이클 규칙"에 있다.
+// 칩 모델과 상태 머신을 import하지 않고 SHIFTCTRL 값과 FIFO 한 쌍만 받는다.
+// 멈춤(wait·waitType)과 PC·딜레이는 상태 머신이 맡는다. 이 module은 멈춰야 하는지만 돌려준다.
 
 // SHIFTCTRL 비트(표 392)
 const SHIFTCTRL_AUTOPUSH = 1 << 16;
@@ -18,6 +15,7 @@ const SHIFTCTRL_PUSH_THRESH_SHIFT = 20;
 const SHIFTCTRL_PULL_THRESH_SHIFT = 25;
 const SHIFTCTRL_THRESH_MASK = 0x1f;
 
+/** `PioShifter`가 상태 머신 대신 받는 SHIFTCTRL 조회와 FIFO */
 export interface PioShifterOptions {
   /** 지금의 SHIFTCTRL 값. 방향·임계값·autopush·autopull을 매번 여기서 읽는다. */
   shiftCtrl: () => number;
@@ -26,6 +24,7 @@ export interface PioShifterOptions {
   fifos: PioFifoPair;
 }
 
+/** 상태 머신 하나의 ISR·OSR·카운트와 시프트·PUSH·PULL·autopush·autopull 규칙 */
 export class PioShifter {
   /** 입력 시프트 레지스터 */
   isr = 0;

@@ -50,6 +50,7 @@ const FC0_CLOCKS: Readonly<Record<number, ClockName>> = {
   13: 'rtc',
 };
 
+/** `ClockFrequencyCounter`가 칩 모델 대신 받는 조회 함수 */
 export interface ClockFrequencyCounterOptions {
   /** 소스 객체를 이름으로 찾는다. */
   source: (name: ClockSourceName) => ClockSource;
@@ -58,6 +59,7 @@ export interface ClockFrequencyCounterOptions {
   frequency: (name: ClockName) => number;
 }
 
+/** CLOCKS의 FC0 레지스터(0x80~0x9c)와 소스·클록 주파수 측정. FC0_SRC를 쓰면 즉시 측정을 끝낸다. */
 export class ClockFrequencyCounter {
   private readonly options: ClockFrequencyCounterOptions;
   private refKhz = 0;

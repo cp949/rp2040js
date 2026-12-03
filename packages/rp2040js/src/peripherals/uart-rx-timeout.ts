@@ -3,6 +3,7 @@
 // 시간 초과 길이, 켤 수 있는 조건, RTINTR 세우기·내리기는 주입받은 함수로 처리한다. `RP2040`과 `RPUART`를 가져오지 않는다.
 import type { IAlarm, IClock } from '../clock/clock.js';
 
+/** `UartRxTimeout`가 UART 대신 받는 시계와 콜백 */
 export interface UartRxTimeoutOptions {
   /** 알람을 만들고 현재 시각을 알려 주는 가상 시계 */
   clock: IClock;
@@ -17,6 +18,7 @@ export interface UartRxTimeoutOptions {
   setInterrupt: (raised: boolean) => void;
 }
 
+/** 마지막 문자를 받은 뒤 32비트 시간이 지나면 RTINTR를 켜는 알람과 그 상태 */
 export class UartRxTimeout {
   private readonly options: UartRxTimeoutOptions;
   private readonly alarm: IAlarm;
