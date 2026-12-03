@@ -1,34 +1,32 @@
 import { describe, expect, it } from 'vitest';
+import {
+  PWM_BASE,
+  CH0_CSR,
+  CH0_DIV,
+  CH0_CTR,
+  CH0_CC,
+  CH0_TOP,
+  CH1_CSR,
+  CH1_TOP,
+  PWM_EN,
+  PWM_INTR,
+  PWM_INTE,
+  PWM_INTF,
+  PWM_INTS,
+  ATOMIC_XOR,
+  ATOMIC_SET,
+  ATOMIC_CLEAR,
+  CSR_PH_ADV,
+  CSR_PH_RET,
+  CSR_EN,
+  CSR_PH_CORRECT,
+  CSR_A_INV,
+  CSR_B_INV,
+} from '../../test-utils/pwm-test-utils.js';
 import { MockClock } from '../clock/mock-clock.js';
 import { GPIOPinState } from '../gpio-pin.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
-
-const PWM_BASE = 0x40050000;
-const CH0_CSR = PWM_BASE + 0x00;
-const CH0_DIV = PWM_BASE + 0x04;
-const CH0_CTR = PWM_BASE + 0x08;
-const CH0_CC = PWM_BASE + 0x0c;
-const CH0_TOP = PWM_BASE + 0x10;
-const CH1_CSR = PWM_BASE + 0x14;
-const CH1_TOP = PWM_BASE + 0x24;
-const PWM_EN = PWM_BASE + 0xa0;
-const PWM_INTR = PWM_BASE + 0xa4;
-const PWM_INTE = PWM_BASE + 0xa8;
-const PWM_INTF = PWM_BASE + 0xac;
-const PWM_INTS = PWM_BASE + 0xb0;
-
-const ATOMIC_XOR = 0x1000;
-const ATOMIC_SET = 0x2000;
-const ATOMIC_CLEAR = 0x3000;
-
-/* CH0_CSR bits */
-const CSR_PH_ADV = 1 << 7;
-const CSR_PH_RET = 1 << 6;
-const CSR_EN = 1 << 0;
-const CSR_PH_CORRECT = 1 << 1;
-const CSR_A_INV = 1 << 2;
-const CSR_B_INV = 1 << 3;
 
 describe('RPPWM', () => {
   describe('DIV 쓰기', () => {
