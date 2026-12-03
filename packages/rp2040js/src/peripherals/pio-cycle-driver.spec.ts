@@ -1,6 +1,6 @@
 // PioClockDivider와 PioCycleDriver를 칩과 상태 머신 없이 확인한다. Vitest의 Node 환경에서 실행한다.
 // 가상 시계는 시각과 알람 예약을 손으로 정하는 가짜를 쓴다. 상태 머신은 호출을 세는 가짜다.
-// 규칙은 docs/design/04-pio-timing.md의 "사이클 모델", 레지스터와 명령 단위 동작은 pio.spec.ts가 확인한다.
+// 규칙은 docs/design/04-pio-timing.md의 "사이클 모델", 레지스터와 명령 단위 동작은 pio-instructions.spec.ts, pio-timing.spec.ts가 확인한다.
 import { describe, expect, it } from 'vitest';
 import type { IClock } from '../clock/clock.js';
 import { PioClockDivider, PioCycleDriver } from './pio-cycle-driver.js';

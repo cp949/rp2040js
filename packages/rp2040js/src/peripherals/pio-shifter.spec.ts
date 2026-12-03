@@ -1,6 +1,6 @@
 // PioShifter(ISR·OSR·두 카운트와 IN·OUT·PUSH·PULL·autopush·autopull 규칙)를 칩과 상태 머신 없이 확인한다.
 // SHIFTCTRL은 가변 변수로, FIFO는 PioFifoPair로 둔다. Vitest의 Node 환경에서 실행한다.
-// 규칙은 docs/design/04-pio-timing.md의 "명령 사이클 규칙", 명령 단위 동작은 pio.spec.ts가 확인한다.
+// 규칙은 docs/design/04-pio-timing.md의 "명령 사이클 규칙", 명령 단위 동작은 pio-instructions.spec.ts, pio-shift-threshold.spec.ts가 확인한다.
 import { describe, expect, it } from 'vitest';
 import { IN_SHIFTDIR, OUT_SHIFTDIR } from '../../test-utils/pio-test-utils.js';
 import { FDEBUG_TXSTALL, PioFifoPair } from './pio-fifo.js';

@@ -1,5 +1,5 @@
 // PioFifoPair(TX·RX FIFO 한 쌍)의 규칙을 칩 없이 확인한다. Vitest의 Node 환경에서 실행한다.
-// 규칙은 docs/design/22-pio-fifo.md에 있다. 상태 머신·레지스터와 이어지는 동작은 pio.spec.ts가 확인한다.
+// 규칙은 docs/design/22-pio-fifo.md에 있다. 상태 머신·레지스터와 이어지는 동작은 pio-instructions.spec.ts, pio-fifo-irq.spec.ts 등 칩 위의 pio 시험이 확인한다.
 // 가상 시계가 필요 없다. FIFO 접근은 모두 동기 호출이다.
 
 import { describe, expect, it } from 'vitest';
