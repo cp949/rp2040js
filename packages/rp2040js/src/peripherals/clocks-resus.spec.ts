@@ -2,117 +2,63 @@
 // 근거: 데이터시트 §2.15.5(clk_sys 복구), 표 238(CLK_SYS_RESUS_CTRL), 표 239(CLK_SYS_RESUS_STATUS).
 // pico-sdk `clocks_enable_resus()`·`clocks_handle_resus()`의 레지스터 순서를 따른다.
 import { describe, expect, it, vi } from 'vitest';
-import { MockClock } from '../clock/mock-clock.js';
+import {
+  CLK_REF_CTRL,
+  CLK_SYS_CTRL,
+  CLK_SYS_DIV,
+  CLK_USB_CTRL,
+  CLK_USB_DIV,
+  CLK_SYS_RESUS_CTRL,
+  CLK_SYS_RESUS_STATUS,
+  WAKE_EN0,
+  WAKE_EN1,
+  SLEEP_EN0,
+  SLEEP_EN1,
+  ENABLED0,
+  ENABLED1,
+  INTR,
+  INTE,
+  INTF,
+  INTS,
+  PLL_CS,
+  PLL_PWR,
+  PLL_FBDIV_INT,
+  PLL_PRIM,
+  XOSC_CTRL,
+  XOSC_DORMANT,
+  ROSC_CTRL,
+  ATOMIC_XOR,
+  ATOMIC_SET,
+  ATOMIC_CLEAR,
+  MHz,
+  RESUS_ENABLE,
+  RESUS_FRCE,
+  RESUS_CLEAR,
+  OSC_ENABLE,
+  OSC_DISABLE,
+  XOSC_FREQ_RANGE,
+  ROSC_FREQ_RANGE,
+  CLK_REF_SRC_XOSC,
+  CLK_REF_SRC_AUX_PLL_USB,
+  CLK_SYS_SRC_AUX,
+  CLK_SYS_AUXSRC_PLL_SYS,
+  CLK_SYS_AUXSRC_PLL_USB,
+  CLK_SYS_AUXSRC_ROSC,
+  CLK_SYS_AUXSRC_XOSC,
+  CLK_SYS_AUXSRC_GPIN0,
+  DORMANT_COMA,
+  DORMANT_WAKE,
+  DORMANT_WAKE_INTE1,
+  GPIO10_EDGE_HIGH,
+  createRP2040,
+  createSdkChip,
+  initPllUsb,
+  createChipWithRefFromRosc,
+  status,
+  selected,
+} from '../../test-utils/clocks-resus-test-utils.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
-
-const CLOCKS_BASE = 0x40008000;
-const CLK_REF_CTRL = CLOCKS_BASE + 0x30;
-const CLK_SYS_CTRL = CLOCKS_BASE + 0x3c;
-const CLK_SYS_DIV = CLOCKS_BASE + 0x40;
-const CLK_USB_CTRL = CLOCKS_BASE + 0x54;
-const CLK_USB_DIV = CLOCKS_BASE + 0x58;
-const CLK_SYS_SELECTED = CLOCKS_BASE + 0x44;
-const CLK_SYS_RESUS_CTRL = CLOCKS_BASE + 0x78;
-const CLK_SYS_RESUS_STATUS = CLOCKS_BASE + 0x7c;
-const WAKE_EN0 = CLOCKS_BASE + 0xa0;
-const WAKE_EN1 = CLOCKS_BASE + 0xa4;
-const SLEEP_EN0 = CLOCKS_BASE + 0xa8;
-const SLEEP_EN1 = CLOCKS_BASE + 0xac;
-const ENABLED0 = CLOCKS_BASE + 0xb0;
-const ENABLED1 = CLOCKS_BASE + 0xb4;
-const INTR = CLOCKS_BASE + 0xb8;
-const INTE = CLOCKS_BASE + 0xbc;
-const INTF = CLOCKS_BASE + 0xc0;
-const INTS = CLOCKS_BASE + 0xc4;
-
-const PLL_SYS_BASE = 0x40028000;
-const PLL_CS = PLL_SYS_BASE + 0x00;
-const PLL_PWR = PLL_SYS_BASE + 0x04;
-const PLL_FBDIV_INT = PLL_SYS_BASE + 0x08;
-const PLL_PRIM = PLL_SYS_BASE + 0x0c;
-
-const PLL_USB_BASE = 0x4002c000;
-
-const XOSC_CTRL = 0x40024000;
-const XOSC_DORMANT = 0x40024008;
-const ROSC_CTRL = 0x40060000;
-
-const ATOMIC_XOR = 0x1000;
-const ATOMIC_SET = 0x2000;
-const ATOMIC_CLEAR = 0x3000;
-
-const MHz = 1_000_000;
-
-// CLK_SYS_RESUS_CTRL 필드(표 238)
-const RESUS_ENABLE = 1 << 8;
-const RESUS_FRCE = 1 << 12;
-const RESUS_CLEAR = 1 << 16;
-
-// 발진기 CTRL: ENABLE는 [23:12], FREQ_RANGE는 [11:0]이다.
-const OSC_ENABLE = 0xfab << 12;
-const OSC_DISABLE = 0xd1e << 12;
-const XOSC_FREQ_RANGE = 0xaa0;
-const ROSC_FREQ_RANGE = 0xaa0;
-
-const CLK_REF_SRC_XOSC = 0x2;
-/** CLK_REF_CTRL.SRC = clksrc_clk_ref_aux, AUXSRC = clksrc_pll_usb */
-const CLK_REF_SRC_AUX_PLL_USB = 0x1 | (0x0 << 5);
-const CLK_SYS_SRC_AUX = 0x1;
-const CLK_SYS_AUXSRC_PLL_SYS = 0x0 << 5;
-const CLK_SYS_AUXSRC_PLL_USB = 0x1 << 5;
-const CLK_SYS_AUXSRC_ROSC = 0x2 << 5;
-const CLK_SYS_AUXSRC_XOSC = 0x3 << 5;
-const CLK_SYS_AUXSRC_GPIN0 = 0x4 << 5;
-
-const DORMANT_COMA = 0x636f6d61;
-const DORMANT_WAKE = 0x77616b65;
-
-// IO_BANK0 dormant_wake INTE1(GPIO8~15)과 GPIO10의 EDGE_HIGH 비트(표 315)
-const DORMANT_WAKE_INTE1 = 0x40014000 + 0x164;
-const GPIO10_EDGE_HIGH = (1 << 3) << 8;
-
-function createRP2040() {
-  const clock = new MockClock();
-  return { clock, rp2040: new RP2040(clock) };
-}
-
-/** pico-sdk `clocks_init()` 뒤 상태다. XOSC 12 MHz, PLL_SYS 125 MHz, clk_ref=XOSC, clk_sys=PLL_SYS. */
-function createSdkChip() {
-  const { clock, rp2040 } = createRP2040();
-  rp2040.writeUint32(XOSC_CTRL, OSC_ENABLE | XOSC_FREQ_RANGE);
-  rp2040.writeUint32(PLL_PWR, 0);
-  rp2040.writeUint32(PLL_CS, 1);
-  rp2040.writeUint32(PLL_FBDIV_INT, 125);
-  rp2040.writeUint32(PLL_PRIM, (6 << 16) | (2 << 12));
-  rp2040.writeUint32(CLK_REF_CTRL, CLK_REF_SRC_XOSC);
-  rp2040.writeUint32(CLK_SYS_CTRL, CLK_SYS_SRC_AUX | CLK_SYS_AUXSRC_PLL_SYS);
-  expect(rp2040.clocks.frequency('sys')).toEqual(125 * MHz);
-  return { clock, rp2040 };
-}
-
-/** PLL_USB를 12 MHz × 40 / (5 × 2) = 48 MHz로 켠다. */
-function initPllUsb(rp2040: RP2040) {
-  rp2040.writeUint32(PLL_USB_BASE + 0x04, 0);
-  rp2040.writeUint32(PLL_USB_BASE + 0x00, 1);
-  rp2040.writeUint32(PLL_USB_BASE + 0x08, 40);
-  rp2040.writeUint32(PLL_USB_BASE + 0x0c, (5 << 16) | (2 << 12));
-}
-
-/** clk_ref는 ROSC(6.5 MHz)이고 clk_sys는 AUX로 `auxsrc`를 고른다. XOSC는 켜 둔다. */
-function createChipWithRefFromRosc(auxsrc: number) {
-  const { clock, rp2040 } = createRP2040();
-  rp2040.writeUint32(XOSC_CTRL, OSC_ENABLE | XOSC_FREQ_RANGE);
-  rp2040.writeUint32(PLL_PWR, 0);
-  rp2040.writeUint32(PLL_CS, 1);
-  rp2040.writeUint32(PLL_FBDIV_INT, 125);
-  rp2040.writeUint32(PLL_PRIM, (6 << 16) | (2 << 12));
-  rp2040.writeUint32(CLK_SYS_CTRL, CLK_SYS_SRC_AUX | auxsrc);
-  return { clock, rp2040 };
-}
-
-const status = (rp2040: RP2040) => rp2040.readUint32(CLK_SYS_RESUS_STATUS);
-const selected = (rp2040: RP2040) => rp2040.readUint32(CLK_SYS_SELECTED);
 
 describe('CLK_SYS_RESUS_CTRL·CLK_SYS_RESUS_STATUS 레지스터', () => {
   it('리셋 직후 CTRL은 0xff이고 STATUS는 0이다', () => {
