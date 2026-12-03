@@ -1435,6 +1435,15 @@ describe('PIO', () => {
       expect(executed()).toBe(1);
     });
 
+    it('CLKDIV는 정수부가 32768 이상이어도 부호 없는 32비트로 읽힌다', () => {
+      const { rp2040, pio } = createCounter();
+      rp2040.writeUint32(SM0_CLKDIV, 0x80004000);
+      expect(pio.readUint32(0xc8)).toBe(0x80004000);
+      expect(rp2040.readUint32(SM0_CLKDIV)).toBe(0x80004000);
+      rp2040.writeUint32(SM0_CLKDIV, 0xffffff00);
+      expect(pio.readUint32(0xc8)).toBe(0xffffff00);
+    });
+
     it('상태 머신마다 분주기가 따로 돈다', () => {
       const { rp2040, runCycles, executed } = createCounter();
       rp2040.writeUint32(SM0_CLKDIV, 1 << 16);

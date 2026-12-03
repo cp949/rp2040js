@@ -22,9 +22,9 @@ export class PioClockDivider {
     return (this.int || 65536) * DIVIDER_UNIT + this.frac;
   }
 
-  /** CLKDIV 레지스터 값(INT [31:16], FRAC [15:8]) */
+  /** CLKDIV 레지스터 값(INT [31:16], FRAC [15:8]). INT가 32768 이상이어도 부호 없는 32비트로 돌려준다. */
   read() {
-    return (this.int << 16) | (this.frac << 8);
+    return ((this.int << 16) | (this.frac << 8)) >>> 0;
   }
 
   /** CLKDIV를 쓴다. 분주기는 멈추지 않고 이어서 돈다. 누산값이 새 분주비를 넘으면 다음 사이클에 한 번 낸다. */

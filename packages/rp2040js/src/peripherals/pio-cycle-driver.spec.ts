@@ -17,6 +17,15 @@ describe('PioClockDivider', () => {
     expect(divider.read()).toBe((3 << 16) | (0x80 << 8));
   });
 
+  it.each([
+    [0x8000, 0x40, 0x80004000],
+    [0xffff, 0xff, 0xffffff00],
+  ])('INT %i(32768 이상)도 CLKDIV를 부호 없는 32비트로 읽는다', (int, frac, expected) => {
+    const divider = new PioClockDivider();
+    divider.write((int << 16) | (frac << 8));
+    expect(divider.read()).toBe(expected);
+  });
+
   it('분주비 1.5는 3사이클에 틱 2번을 낸다', () => {
     const divider = new PioClockDivider();
     divider.write((1 << 16) | (0x80 << 8));
