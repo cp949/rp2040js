@@ -107,5 +107,5 @@ CTRL의 BUSY 비트는 저장하지 않고 시퀀스 상태에서 읽는다. 상
 
 - `packages/rp2040js/src/dma-sequence.spec.ts`가 모듈 경계에서 전이를 확인한다. 시계는 `MockClock`이고 `moveOne`·`nextDelay`·`onComplete`·`enabled`는 가짜다.
 - `moveOne()`이 false일 때 멈춤은 같은 파일의 "moveOne이 false를 돌려줄 때" 블록이 확인한다.
-- `packages/rp2040js/src/peripherals/dma.spec.ts`가 `RP2040`의 버스 경계에서 길이 0, 가짜 전송, 중단, `CHAN_ABORT`·`MULTI_CHAN_TRIGGER`·`FIFO_LEVELS` 읽기와 별칭을 확인한다.
+- `packages/rp2040js/src/peripherals/dma-transfer-sequence.spec.ts`가 `RP2040`의 버스 경계에서 길이 0, 가짜 전송, 중단, `CHAN_ABORT`·`MULTI_CHAN_TRIGGER`·`FIFO_LEVELS` 읽기와 별칭을 확인한다.
 - `apps/demo`의 `pnpm test:micropython-spi`가 채널 0·1의 `AL1_CTRL`, `MULTI_CHAN_TRIGGER`, `AL1_CTRL` BUSY 폴링을 쓰는 흐름을 확인한다.
