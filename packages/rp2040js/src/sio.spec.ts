@@ -209,15 +209,15 @@ describe('구현하지 않은 SIO 주소', () => {
   });
 });
 
-describe('RPSIO: 스핀락 31이 bit 31을 켜도 부호 없는 값으로 읽는다', () => {
+describe('RPSIO: 스핀락 31이 비트 31을 켜도 부호 없는 값으로 읽는다', () => {
   const SIO_SPINLOCK31 = SIO_START_ADDRESS + 0x17c;
 
-  it('SPINLOCK31을 읽어 잠그면 bit 31을 부호 없는 값으로 돌려준다', () => {
+  it('SPINLOCK31을 읽어 잠그면 비트 31을 부호 없는 값으로 돌려준다', () => {
     const rp2040 = new RP2040();
     expect(rp2040.readUint32(SIO_SPINLOCK31)).toBe(0x80000000);
   });
 
-  it('SPINLOCK31이 잠기면 SPINLOCK_ST의 bit 31을 부호 없이 읽는다', () => {
+  it('SPINLOCK31이 잠기면 SPINLOCK_ST의 비트 31을 부호 없이 읽는다', () => {
     const rp2040 = new RP2040();
     rp2040.readUint32(SIO_SPINLOCK31);
     expect(rp2040.readUint32(SIO_SPINLOCKST)).toBe(0x80000000);

@@ -243,7 +243,7 @@ describe.each([
   { pll: 'PLL_SYS', base: PLL_SYS_BASE },
   { pll: 'PLL_USB', base: PLL_USB_BASE },
 ])('RPPLL($pll): CS.LOCK이 서도 부호 없는 값으로 읽는다', ({ base }) => {
-  it('LOCK이 켜지면 CS가 bit 31을 포함한 부호 없는 값이다', () => {
+  it('LOCK이 켜지면 CS가 비트 31을 포함한 부호 없는 값이다', () => {
     const rp2040 = new RP2040(new MockClock());
     configure(rp2040, base);
     rp2040.writeUint32(base + PWR, 0);
