@@ -22,6 +22,7 @@ const PLL_PRIM = 0x0c;
 const UART0_BASE = 0x40034000;
 const UARTIBRD = UART0_BASE + 0x24;
 const UARTFBRD = UART0_BASE + 0x28;
+const UARTLCR_H = UART0_BASE + 0x2c;
 
 const MHz = 1_000_000;
 
@@ -651,6 +652,7 @@ describe('RPClocks: clk_peri와 UART', () => {
     // uart_init(uart0, 115200) against a 48 MHz clk_peri: 48e6 / (16 * 115200) = 26.0417
     rp2040.writeUint32(UARTIBRD, 26);
     rp2040.writeUint32(UARTFBRD, 3);
+    rp2040.writeUint32(UARTLCR_H, 0); // pico-sdk처럼 더미 LCR_H 쓰기로 분주기를 반영한다
     const seen: number[] = [];
     rp2040.uart[0].onBaudRateChange = (baudRate) => seen.push(baudRate);
     rp2040.writeUint32(CLK_PERI_CTRL, CLK_PERI_ENABLE | CLK_PERI_AUXSRC_PLL_USB);
