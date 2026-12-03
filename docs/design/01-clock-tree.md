@@ -4,16 +4,16 @@
 
 ## 공개 API
 
-| API                                                    | 동작                                                         |
-| ------------------------------------------------------ | ------------------------------------------------------------ |
-| `rp2040.clocks.frequency(name)`                        | 다시 계산하지 않고 캐시한 주파수(Hz)를 돌려준다.             |
-| `rp2040.clocks.onChange(name, (hz, oldHz) => { ... })` | 클록이 바뀔 때마다 새 값과 이전 값으로 리스너를 부른다.      |
-| `rp2040.clocks.update()`                               | 레지스터와 발진기 주파수로 다시 계산하고 바뀐 클록을 알린다. |
-| `ClockName`                                            | 클록 이름 `'ref' \| 'sys' \| 'peri' \| 'adc'`의 타입이다.    |
+| API                                                    | 동작                                                               |
+| ------------------------------------------------------ | ------------------------------------------------------------------ |
+| `rp2040.clocks.frequency(name)`                        | 다시 계산하지 않고 캐시한 주파수(Hz)를 돌려준다.                   |
+| `rp2040.clocks.onChange(name, (hz, oldHz) => { ... })` | 클록이 바뀔 때마다 새 값과 이전 값으로 리스너를 부른다.            |
+| `rp2040.clocks.update()`                               | 레지스터와 발진기 주파수로 다시 계산하고 바뀐 클록을 알린다.       |
+| `ClockName`                                            | 클록 이름 `'ref' \| 'sys' \| 'peri' \| 'adc' \| 'rtc'`의 타입이다. |
 
-- clk_usb·clk_rtc는 계산하지 않는다.
+- clk_usb는 계산하지 않는다.
 - `onChange()`는 해제 함수(`() => boolean`)를 돌려준다. 동작은 "구독" 절에 있다.
-- `refFreq`·`sysFreq`·`periFreq`·`adcFreq` getter는 레지스터로 매번 계산한 값이다. 캐시하지 않고 0 Hz도 그대로 돌려준다. 소비자는 `frequency()`를 쓴다.
+- `refFreq`·`sysFreq`·`periFreq`·`adcFreq`·`rtcFreq` getter는 레지스터로 매번 계산한 값이다. 캐시하지 않고 0 Hz도 그대로 돌려준다. 소비자는 `frequency()`를 쓴다.
 - `oscillatorChanged()`는 XOSC·ROSC 소스의 `onChange`가 부르는 내부 훅이다. `RP2040`의 `xoscFreq`·`roscFreq` setter가 소스를 거쳐 이 훅에 닿는다.
 - `registerSource()`·`source()`는 내부용이다. [클록 소스](15-clock-sources.md)가 소유와 호출을 설명한다.
 - `registerOscillator()`·`registerDormantWakeSource()`·`oscillatorDormantChanged()`·`checkDormantWake()`·`sysOscillator`도 내부용이다. 아래 "dormant" 절이 소유와 호출 순서를 설명한다.
@@ -34,15 +34,16 @@
 | sys  | 125 MHz                                          | pico-sdk 기본 설정 `SYS_CLK_HZ`가 PLL_SYS로 만드는 값이다.              |
 | peri | 125 MHz                                          | pico-sdk 기본 설정이 clk_peri를 clk_sys에 연결한다.                     |
 | adc  | 48 MHz                                           | pico-sdk 기본 설정이 clk_adc를 PLL_USB(`USB_CLK_HZ` 48 MHz)에 연결한다. |
+| rtc  | 46875 Hz                                         | pico-sdk `clocks_init()`가 clk_rtc를 PLL_USB 48 MHz ÷ 1024로 맞춘다.    |
 
-- sys·peri·adc 기본값은 리셋 값이 아니다. 클록 레지스터를 쓰지 않고 코드를 바로 실행하는 테스트와 이미지가 SDK 설정 뒤와 같은 속도로 돈다.
+- sys·peri·adc·rtc 기본값은 리셋 값이 아니다. 클록 레지스터를 쓰지 않고 코드를 바로 실행하는 테스트와 이미지가 SDK 설정 뒤와 같은 속도로 돈다.
 - pico-sdk를 `PICO_USE_FASTEST_SUPPORTED_CLOCK`으로 빌드하면 clk_sys가 200 MHz다. 그 펌웨어가 PLL·CLOCKS 레지스터를 쓰면 계산값으로 바뀐다.
 
 ## 재계산 시점
 
 아래에서 `update()`가 돈다.
 
-1. CLOCKS 레지스터 쓰기: `CLK_REF_CTRL`, `CLK_REF_DIV`, `CLK_SYS_CTRL`, `CLK_SYS_DIV`, `CLK_PERI_CTRL`, `CLK_ADC_CTRL`, `CLK_ADC_DIV`.
+1. CLOCKS 레지스터 쓰기: `CLK_REF_CTRL`, `CLK_REF_DIV`, `CLK_SYS_CTRL`, `CLK_SYS_DIV`, `CLK_PERI_CTRL`, `CLK_ADC_CTRL`, `CLK_ADC_DIV`, `CLK_RTC_CTRL`, `CLK_RTC_DIV`.
 2. PLL_SYS·PLL_USB 레지스터 쓰기: `CS`, `PWR`, `FBDIV_INT`, `PRIM`.
 3. ROSC `DIV` 쓰기. 첫 `update()` 전에도 계산한다.
 4. `rp2040.xoscFreq`·`roscFreq`에 다른 값을 쓸 때, XOSC·ROSC의 동작 상태가 바뀔 때. 첫 `update()` 뒤에만 다시 계산한다.
@@ -72,7 +73,7 @@
 
 클록 생성기가 멈췄다:
 
-- `ENABLE`이 꺼지거나 `KILL`이 켜진 clk_peri·clk_adc. 리셋 상태의 clk_adc도 `ENABLE`이 꺼져 있다.
+- `ENABLE`이 꺼지거나 `KILL`이 켜진 clk_peri·clk_adc·clk_rtc. 리셋 상태의 clk_adc도 `ENABLE`이 꺼져 있다.
 
 소스가 꺼졌다:
 
@@ -86,8 +87,8 @@ XOSC·ROSC는 멈춰도(`running=false`) `frequency`를 그대로 내므로 0 Hz
 
 ## 알림 순서
 
-1. ref·sys·peri·adc를 모두 계산해 캐시에 확정한다.
-2. 값이 바뀐 클록만 ref → sys → peri → adc 순서로 알린다.
+1. ref·sys·peri·adc·rtc를 모두 계산해 캐시에 확정한다.
+2. 값이 바뀐 클록만 ref → sys → peri → adc → rtc 순서로 알린다.
 3. 같은 클록의 리스너는 등록 순서로 부른다.
 
 - 리스너 안에서 `frequency()`는 확정된 새 값을 돌려준다. 다른 클록도 같다. 예: sys 리스너가 읽은 peri는 새 값이다.
@@ -125,6 +126,7 @@ XOSC·ROSC는 멈춰도(`running=false`) `frequency`를 그대로 내므로 0 Hz
 | `RPSPI`              | 클록 계산 때 `frequency()`를 읽는다.                                                                                     | peri |
 | `RPDMA` pacing timer | TREQ 예약 때 `frequency()`를 읽는다.                                                                                     | sys  |
 | `RPADC` 변환         | 변환 완료와 다음 변환을 예약할 때 `frequency()`를 읽는다.                                                                | adc  |
+| `RP2040RTC`          | `onChange`로 이미 센 틱을 이전 값으로 합친 뒤, 틱 길이((CLKDIV_M1+1) ÷ clk_rtc)와 RTC_ACTIVE 지연을 새 값으로 바꾼다.    | rtc  |
 
 - 구독하는 소비자는 생성자에서 등록하고 해제하지 않는다. 주변장치와 `RPClocks`의 수명이 `RP2040`과 같다.
 - `RPADC` 변환 시간 `sampleTime`은 96 clk_adc 주기다(데이터시트 §4.9.2.1). 48 MHz에서 2 µs다.

@@ -10,6 +10,9 @@ const CLK_SYS_DIV = CLOCKS_BASE + 0x40;
 const CLK_PERI_CTRL = CLOCKS_BASE + 0x48;
 const CLK_ADC_CTRL = CLOCKS_BASE + 0x60;
 const CLK_ADC_DIV = CLOCKS_BASE + 0x64;
+const CLK_RTC_CTRL = CLOCKS_BASE + 0x6c;
+const CLK_RTC_DIV = CLOCKS_BASE + 0x70;
+const CLK_RTC_SELECTED = CLOCKS_BASE + 0x74;
 
 const PLL_SYS_BASE = 0x40028000;
 const PLL_USB_BASE = 0x4002c000;
@@ -47,6 +50,14 @@ const CLK_PERI_AUXSRC_PLL_USB = 0x2 << 5;
 /** CLK_PERI_CTRL.AUXSRC = rosc_clksrc_ph */
 const CLK_PERI_AUXSRC_ROSC = 0x3 << 5;
 /** CLK_ADC_CTRL.ENABLE */
+const CLK_RTC_ENABLE = 1 << 11;
+const CLK_RTC_KILL = 1 << 10;
+/** CLK_RTC_CTRL.AUXSRC (표 235) */
+const CLK_RTC_AUXSRC_PLL_USB = 0x0 << 5;
+const CLK_RTC_AUXSRC_PLL_SYS = 0x1 << 5;
+const CLK_RTC_AUXSRC_ROSC = 0x2 << 5;
+const CLK_RTC_AUXSRC_XOSC = 0x3 << 5;
+const CLK_RTC_AUXSRC_GPIN0 = 0x4 << 5;
 const CLK_ADC_ENABLE = 1 << 11;
 /** CLK_ADC_CTRL.KILL */
 const CLK_ADC_KILL = 1 << 10;
@@ -461,6 +472,14 @@ describe('RPClocks: onChange', () => {
     expect(calls).toEqual([[12 * MHz, 48 * MHz]]);
   });
 
+  it('clk_rtc가 바뀌면 rtc 리스너에 새 값과 이전 값을 알린다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const calls: Array<[number, number]> = [];
+    rp2040.clocks.onChange('rtc', (hz, oldHz) => calls.push([hz, oldHz]));
+    rp2040.writeUint32(CLK_RTC_CTRL, CLK_RTC_ENABLE | CLK_RTC_AUXSRC_XOSC);
+    expect(calls).toEqual([[12 * MHz, 46875]]);
+  });
+
   it('해제 함수를 부른 뒤에는 알리지 않는다', () => {
     const rp2040 = new RP2040(new MockClock());
     let calls = 0;
@@ -712,5 +731,77 @@ describe('RPClocks: *_DIV 레지스터 읽기', () => {
     const rp2040 = new RP2040(new MockClock());
     rp2040.writeUint32(CLK_RTC_DIV, 0x12345);
     expect(rp2040.readUint32(CLK_RTC_DIV)).toEqual(0x12345);
+  });
+});
+
+// clk_rtc: CLK_RTC_CTRL·CLK_RTC_DIV(표 235·236). DIV는 INT[31:8]·FRAC[7:0]이다.
+describe('클록 트리: clk_rtc', () => {
+  /** 펌웨어가 clk_rtc를 XOSC / 256으로 두는 것과 같다(pico-sdk clocks_init). */
+  const sdkRtc = (rp2040: RP2040) => {
+    rp2040.writeUint32(CLK_RTC_DIV, 256 << 8);
+    rp2040.writeUint32(CLK_RTC_CTRL, CLK_RTC_ENABLE | CLK_RTC_AUXSRC_XOSC);
+  };
+
+  it('펌웨어가 클록 레지스터를 쓰기 전에는 46875 Hz다', () => {
+    expect(new RP2040(new MockClock()).clocks.frequency('rtc')).toEqual(46875);
+  });
+
+  it('XOSC 12 MHz를 256으로 나누면 46875 Hz다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    sdkRtc(rp2040);
+    expect(rp2040.clocks.frequency('rtc')).toEqual(46875);
+  });
+
+  it.each([
+    { state: 'DIV INT 2·FRAC 128(2.5)', div: (2 << 8) | 128, hz: 4.8 * MHz },
+    { state: 'DIV INT 1', div: 1 << 8, hz: 12 * MHz },
+    { state: 'DIV INT 0은 2^16으로 나눈다', div: 0, hz: (12 * MHz) / 65536 },
+  ])('clk_rtc: $state → $hz Hz', ({ div, hz }) => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(CLK_RTC_DIV, div);
+    rp2040.writeUint32(CLK_RTC_CTRL, CLK_RTC_ENABLE | CLK_RTC_AUXSRC_XOSC);
+    expect(rp2040.clocks.frequency('rtc')).toEqual(hz);
+  });
+
+  it('CLK_RTC_DIV는 INT와 FRAC 32비트를 모두 읽는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(CLK_RTC_DIV, 0xabcdef12);
+    expect(rp2040.readUint32(CLK_RTC_DIV)).toEqual(0xabcdef12);
+  });
+
+  it.each([
+    { state: 'AUXSRC XOSC', ctrl: CLK_RTC_ENABLE | CLK_RTC_AUXSRC_XOSC, hz: 12 * MHz },
+    { state: 'AUXSRC ROSC', ctrl: CLK_RTC_ENABLE | CLK_RTC_AUXSRC_ROSC, hz: 6.5 * MHz },
+  ])('clk_rtc: $state → $hz Hz', ({ ctrl, hz }) => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(CLK_RTC_DIV, 1 << 8);
+    rp2040.writeUint32(CLK_RTC_CTRL, ctrl);
+    expect(rp2040.clocks.frequency('rtc')).toEqual(hz);
+  });
+
+  it('AUXSRC가 PLL이면 PLL 주파수를 따른다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    usb48(rp2040);
+    rp2040.writeUint32(CLK_RTC_DIV, 1 << 8);
+    rp2040.writeUint32(CLK_RTC_CTRL, CLK_RTC_ENABLE | CLK_RTC_AUXSRC_PLL_USB);
+    expect(rp2040.clocks.frequency('rtc')).toEqual(48 * MHz);
+    initPll(rp2040, PLL_SYS_BASE);
+    rp2040.writeUint32(CLK_RTC_CTRL, CLK_RTC_ENABLE | CLK_RTC_AUXSRC_PLL_SYS);
+    expect(rp2040.clocks.frequency('rtc')).toEqual(125 * MHz);
+  });
+
+  it('ENABLE가 꺼지거나 KILL이 켜지거나 GPIN이면 마지막 값을 유지한다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    sdkRtc(rp2040);
+    rp2040.writeUint32(CLK_RTC_CTRL, CLK_RTC_AUXSRC_XOSC);
+    expect(rp2040.clocks.frequency('rtc')).toEqual(46875);
+    rp2040.writeUint32(CLK_RTC_CTRL, CLK_RTC_ENABLE | CLK_RTC_KILL | CLK_RTC_AUXSRC_XOSC);
+    expect(rp2040.clocks.frequency('rtc')).toEqual(46875);
+    rp2040.writeUint32(CLK_RTC_CTRL, CLK_RTC_ENABLE | CLK_RTC_AUXSRC_GPIN0);
+    expect(rp2040.clocks.frequency('rtc')).toEqual(46875);
+  });
+
+  it('CLK_RTC_SELECTED는 1로 읽힌다', () => {
+    expect(new RP2040(new MockClock()).readUint32(CLK_RTC_SELECTED)).toEqual(1);
   });
 });

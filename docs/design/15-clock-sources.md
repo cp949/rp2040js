@@ -105,12 +105,13 @@ CLOCKS 블록의 FC0 레지스터(0x80~0x9c)는 표 240~247의 필드 폭과 리
 | 9 clk_sys       | `clocks.frequency('sys')`                |
 | 10 clk_peri     | `clocks.frequency('peri')`               |
 | 12 clk_adc      | `clocks.frequency('adc')`                |
+| 13 clk_rtc      | `clocks.frequency('rtc')`                |
 | 그 밖의 모든 값 | 재지 않는다. DIED·FAIL·DONE으로 끝난다.  |
 
 - RESULT.KHZ는 주파수를 kHz로 내림한 값이다. FRAC은 0이다.
 - 소스(1·2·3·5)가 멈췄으면(`running=false`) DIED·FAIL·DONE으로 끝나고 RESULT는 0이다.
-- 클록(8·9·10·12)은 멈춤이 없다. 클록 트리가 마지막 값을 유지하므로 그 값을 잰다.
-- 지원하지 않는 값은 0 NULL, 4 rosc_ph, 6·7 GPIN, 11 clk_usb, 13 clk_rtc, 14 이상이다.
+- 클록(8·9·10·12·13)은 멈춤이 없다. 클록 트리가 마지막 값을 유지하므로 그 값을 잰다.
+- 지원하지 않는 값은 0 NULL, 4 rosc_ph, 6·7 GPIN, 11 clk_usb, 14 이상이다.
 - 판정: `FC0_MIN_KHZ ≤ kHz ≤ FC0_MAX_KHZ`이면 PASS다. kHz가 MAX보다 크면 FAST, MIN보다 작으면 SLOW다. DIED·FAST·SLOW 중 하나라도 서면 FAIL이다. 판정 결과는 DONE과 함께 선다.
 - pico-sdk `frequency_count_khz()`는 RUNNING이 0이기를 기다리고, 레지스터를 설정하고 `FC0_SRC`를 쓴 뒤, DONE을 기다려 `RESULT >> 5`를 읽는다. 에뮬레이터에서 이 순서가 끝까지 돈다.
 - FC0_REF_KHZ·FC0_DELAY·FC0_INTERVAL은 저장만 하고 결과에 영향이 없다.

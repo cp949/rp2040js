@@ -7,13 +7,13 @@ import { BasePeripheral, Peripheral } from './peripheral.js';
 import { DEFAULT_ROSC_HZ } from './rosc.js';
 
 /** `RPClocks.frequency()`·`onChange()`로 다루는 클록 이름 */
-export type ClockName = 'ref' | 'sys' | 'peri' | 'adc';
+export type ClockName = 'ref' | 'sys' | 'peri' | 'adc' | 'rtc';
 
 /** 클록 주파수가 바뀐 뒤 불린다. 인자는 새 주파수와 이전 주파수(Hz)다. */
 export type ClockListener = (hz: number, oldHz: number) => void;
 
 // 재계산 뒤 값을 비교하고 알리는 순서
-const CLOCK_NAMES: readonly ClockName[] = ['ref', 'sys', 'peri', 'adc'];
+const CLOCK_NAMES: readonly ClockName[] = ['ref', 'sys', 'peri', 'adc', 'rtc'];
 
 const MHz = 1_000_000;
 
@@ -110,6 +110,7 @@ const FC0_CLOCKS: Readonly<Record<number, ClockName>> = {
   9: 'sys',
   10: 'peri',
   12: 'adc',
+  13: 'rtc',
 };
 
 // CLK_REF_CTRL
@@ -157,6 +158,19 @@ const CLK_ADC_CTRL_AUXSRC_PLL_USB = 0x0;
 const CLK_ADC_CTRL_AUXSRC_PLL_SYS = 0x1;
 const CLK_ADC_CTRL_AUXSRC_ROSC = 0x2;
 const CLK_ADC_CTRL_AUXSRC_XOSC = 0x3;
+
+// CLK_RTC_CTRL(표 235). ENABLE·KILL·AUXSRC 위치와 소스 번호는 CLK_ADC_CTRL과 같다.
+const CLK_RTC_CTRL_ENABLE = 1 << 11;
+const CLK_RTC_CTRL_KILL = 1 << 10;
+const CLK_RTC_CTRL_AUXSRC_SHIFT = 5;
+const CLK_RTC_CTRL_AUXSRC_MASK = 0x7;
+const CLK_RTC_CTRL_AUXSRC_PLL_USB = 0x0;
+const CLK_RTC_CTRL_AUXSRC_PLL_SYS = 0x1;
+const CLK_RTC_CTRL_AUXSRC_ROSC = 0x2;
+const CLK_RTC_CTRL_AUXSRC_XOSC = 0x3;
+
+/** 펌웨어가 클록 레지스터를 쓰기 전 clk_rtc(Hz). pico-sdk `clocks_init()`가 PLL_USB 48 MHz를 1024로 나눠 맞추는 값이다. */
+const DEFAULT_CLK_RTC_HZ = 46875;
 
 // CLK_x_DIV: 24.8 fixed point (INT bits 31:8, FRAC bits 7:0)
 const CLK_DIV_INT_SHIFT = 8;
@@ -212,6 +226,7 @@ export class RPClocks extends BasePeripheral implements Peripheral {
     sys: new Set(),
     peri: new Set(),
     adc: new Set(),
+    rtc: new Set(),
   };
   // chip dormant 조정에 참여하는 발진기와 깨우기 요청 판정(IO_BANK0 dormant_wake). 각자 생성자에서 등록한다.
   private readonly dormantOscillators: DormantOscillator[] = [];
@@ -267,7 +282,13 @@ export class RPClocks extends BasePeripheral implements Peripheral {
 
   // 펌웨어가 클록 레지스터를 쓰기 전 주파수. 생성자 주석을 따른다.
   private initialFrequencies(roscHz: number): Record<ClockName, number> {
-    return { ref: roscHz, sys: 125 * MHz, peri: 125 * MHz, adc: 48 * MHz };
+    return {
+      ref: roscHz,
+      sys: 125 * MHz,
+      peri: 125 * MHz,
+      adc: 48 * MHz,
+      rtc: DEFAULT_CLK_RTC_HZ,
+    };
   }
 
   /**
@@ -343,6 +364,7 @@ export class RPClocks extends BasePeripheral implements Peripheral {
         sys: this.sysFreq,
         peri: this.periFreq,
         adc: this.adcFreq,
+        rtc: this.rtcFreq,
       });
     } finally {
       // 소스나 선택이 바뀌었으면 클록 복구가 멈춤을 다시 판정한다. 알림 리스너가 던져도 판정은 한다.
@@ -585,10 +607,38 @@ export class RPClocks extends BasePeripheral implements Peripheral {
   }
 
   /**
+   * clk_rtc 주파수(Hz). 클록 생성기가 멈췄거나 모델링하지 않은 GPIN0·GPIN1 소스면 0이다.
+   * CLK_RTC_DIV는 INT[31:8]·FRAC[7:0]이 모두 있다(표 236). INT가 0이면 2^16으로 나눈다.
+   */
+  get rtcFreq() {
+    if (!(this.rtcCtrl & CLK_RTC_CTRL_ENABLE) || this.rtcCtrl & CLK_RTC_CTRL_KILL) {
+      return 0;
+    }
+    let sourceFreq;
+    switch ((this.rtcCtrl >>> CLK_RTC_CTRL_AUXSRC_SHIFT) & CLK_RTC_CTRL_AUXSRC_MASK) {
+      case CLK_RTC_CTRL_AUXSRC_PLL_USB:
+        sourceFreq = this.source('pllUsb').frequency;
+        break;
+      case CLK_RTC_CTRL_AUXSRC_PLL_SYS:
+        sourceFreq = this.source('pllSys').frequency;
+        break;
+      case CLK_RTC_CTRL_AUXSRC_ROSC:
+        sourceFreq = this.source('rosc').frequency;
+        break;
+      case CLK_RTC_CTRL_AUXSRC_XOSC:
+        sourceFreq = this.source('xosc').frequency;
+        break;
+      default:
+        return 0;
+    }
+    return sourceFreq / clockDivisor(this.rtcDiv);
+  }
+
+  /**
    * FC0_SRC를 쓰면 즉시 측정을 끝낸다. 가상 시계로 측정 구간을 흉내 내지 않는다.
    * - 소스(PLL·XOSC·ROSC)는 `running`이 true일 때만 `frequency`를 잰다. 멈췄으면 DIED다.
-   * - 클록(clk_ref·clk_sys·clk_peri·clk_adc)은 `frequency()`를 잰다. 클록은 마지막 값을 유지하므로 DIED가 아니다.
-   * - 지원하지 않는 값(NULL·rosc_clksrc_ph·GPIN·clk_usb·clk_rtc·범위 밖)은 DIED다(가정).
+   * - 클록(clk_ref·clk_sys·clk_peri·clk_adc·clk_rtc)은 `frequency()`를 잰다. 클록은 마지막 값을 유지하므로 DIED가 아니다.
+   * - 지원하지 않는 값(NULL·rosc_clksrc_ph·GPIN·clk_usb·범위 밖)은 DIED다(가정).
    * - RESULT.KHZ는 주파수를 kHz로 내림한 값이고 FRAC은 0이다(가정: 데이터시트에 FRAC 단위가 없다).
    */
   private measureFrequency(src: number) {
@@ -887,9 +937,11 @@ export class RPClocks extends BasePeripheral implements Peripheral {
         break;
       case CLK_RTC_CTRL:
         this.rtcCtrl = value;
+        this.update();
         break;
       case CLK_RTC_DIV:
         this.rtcDiv = value;
+        this.update();
         break;
       case CLK_SYS_RESUS_CTRL:
         this.resus.write(value);
