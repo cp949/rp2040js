@@ -1,5 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestDriver } from '../test-utils/create-test-driver.js';
+import {
+  EXC_SVCALL,
+  VTOR,
+  ip,
+  lr,
+  pc,
+  r0,
+  r1,
+  r11,
+  r12,
+  r2,
+  r3,
+  r4,
+  r5,
+  r6,
+  r7,
+  r8,
+  runSingleInstruction,
+  sp,
+} from '../test-utils/instructions-test-utils.js';
 import { RP2040TestDriver } from '../test-utils/test-driver-rp2040.js';
 import { ICortexRegisters, ICortexTestDriver } from '../test-utils/test-driver.js';
 import { RAM_START_ADDRESS } from './rp2040.js';
@@ -83,25 +103,6 @@ import {
   opcodeYIELD,
 } from './utils/assembler.js';
 
-const r0 = 0;
-const r1 = 1;
-const r2 = 2;
-const r3 = 3;
-const r4 = 4;
-const r5 = 5;
-const r6 = 6;
-const r7 = 7;
-const r8 = 8;
-const r11 = 11;
-const r12 = 12;
-const ip = 12;
-const sp = 13;
-const lr = 14;
-const pc = 15;
-
-const VTOR = 0xe000ed08;
-const EXC_SVCALL = 11;
-
 describe('Cortex-M0+ Instruction Set', () => {
   let cpu: ICortexTestDriver;
 
@@ -113,21 +114,8 @@ describe('Cortex-M0+ Instruction Set', () => {
     await cpu.tearDown();
   });
 
-  // PC를 0x20000000에 맞추고 그 RAM에 명령 하나를 쓴 뒤, 초기 레지스터를 넣고 한 단계 실행해 레지스터를 돌려준다.
-  // 16비트를 넘는 값은 32비트 Thumb-2 명령으로 보고 워드로 쓴다. 32비트 명령은 두 번째 하프워드가 0이 아니다.
-  async function runSingle(opcode: number, initial: Partial<ICortexRegisters> = {}) {
-    await cpu.setPC(0x20000000);
-    if (opcode > 0xffff) {
-      await cpu.writeUint32(0x20000000, opcode);
-    } else {
-      await cpu.writeUint16(0x20000000, opcode);
-    }
-    if (Object.keys(initial).length > 0) {
-      await cpu.setRegisters(initial);
-    }
-    await cpu.singleStep();
-    return cpu.readRegisters();
-  }
+  const runSingle = (opcode: number, initial: Partial<ICortexRegisters> = {}) =>
+    runSingleInstruction(cpu, opcode, initial);
 
   it('should execute `adcs r5, r4` instruction', async () => {
     const registers = await runSingle(opcodeADCS(r5, r4), { r4: 55, r5: 66, C: true });
