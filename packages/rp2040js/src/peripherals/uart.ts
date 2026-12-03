@@ -4,6 +4,7 @@ import { DREQChannel } from './dma.js';
 import { InterruptRegisters } from './interrupt-registers.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 import { RegisterTable } from './register-table.js';
+import { UartRxTimeout } from './uart-rx-timeout.js';
 
 const UARTDR = 0x0;
 // 읽으면 UARTRSR, 쓰면 UARTECR다.
@@ -123,12 +124,8 @@ export class RPUART extends BasePeripheral implements Peripheral {
   private txShifting = false;
   private txShiftByte = 0;
   private readonly txAlarm;
-  /** 수신 시간 초과(RTINTR) 알람. 마지막 문자를 받은 뒤 32비트 시간에 울린다. */
-  private readonly rxTimeoutAlarm;
-  /** 시간 초과 알람이 예약돼 있으면 true. 울렸거나 취소됐으면 false다. */
-  private rxTimeoutArmed = false;
-  /** 마지막으로 문자를 받은 시각(ns). 보율이 바뀌면 이 시각을 기준으로 남은 시간을 다시 계산한다. */
-  private lastRxNanos = 0;
+  /** 수신 시간 초과(RTINTR). 마지막 문자를 받은 뒤 32비트 시간에 울린다. */
+  private readonly rxTimeout: UartRxTimeout;
   /** UARTRSR.OE. UARTECR 쓰기로만 지워진다. */
   private rsrOverrun = false;
   /** 오버런이 났고 아직 FIFO에 복사하지 않은 상태. 다음에 FIFO에 들어가는 문자의 UARTDR.OE가 된다. */
@@ -157,7 +154,13 @@ export class RPUART extends BasePeripheral implements Peripheral {
     this.rxFIFO.capacity = 1;
     this.txFIFO.capacity = 1;
     this.txAlarm = rp2040.clock.createAlarm(() => this.txFrameDone());
-    this.rxTimeoutAlarm = rp2040.clock.createAlarm(() => this.rxTimeout());
+    this.rxTimeout = new UartRxTimeout({
+      clock: rp2040.clock,
+      periodNanos: () => this.rxTimeoutNanos,
+      canRaise: () => this.enabled && !this.rxFIFO.empty,
+      setInterrupt: (raised) =>
+        raised ? this.interrupts.set(UARTRTINTR) : this.interrupts.clear(UARTRTINTR),
+    });
     rp2040.clocks.onChange('peri', () => this.clkPeriChanged());
   }
 
@@ -167,7 +170,7 @@ export class RPUART extends BasePeripheral implements Peripheral {
    */
   reset() {
     this.txAlarm.cancel();
-    this.cancelRxTimeout();
+    this.rxTimeout.cancel();
     this.txShifting = false;
     this.ctrlRegister = RXE | TXE;
     this.registers.reset();
@@ -231,9 +234,7 @@ export class RPUART extends BasePeripheral implements Peripheral {
 
   /** Re-reports the baud rate, unless the firmware has not set the divider yet. */
   private clkPeriChanged() {
-    if (this.rxTimeoutArmed) {
-      this.scheduleRxTimeout();
-    }
+    this.rxTimeout.reschedule();
     if (this.baudDivider) {
       this.onBaudRateChange?.(this.baudRate);
     }
@@ -271,7 +272,7 @@ export class RPUART extends BasePeripheral implements Peripheral {
     this.rxFIFO.capacity = depth;
     this.txFIFO.capacity = depth;
     // 용량을 바꾸면 FIFO의 문자가 모두 사라진다. 비었으므로 시간 초과 조건도 없다.
-    this.cancelRxTimeout();
+    this.rxTimeout.cancel();
     this.updateTxInterrupt();
     this.updateRxInterrupt();
     this.updateDMARequests();
@@ -393,48 +394,6 @@ export class RPUART extends BasePeripheral implements Peripheral {
     return (RX_TIMEOUT_BITS * 16 * this.baudDivider * 1e9) / this.rp2040.clocks.frequency('peri');
   }
 
-  /**
-   * 마지막 문자를 받은 시각에서 32비트 시간 뒤로 알람을 맞춘다. 보율이 바뀌면 같은 기준 시각으로 다시 맞춘다.
-   * 분주기가 없으면 시간 초과를 세지 않는다(가정). 이미 시간이 지났으면 바로 처리한다.
-   */
-  private scheduleRxTimeout() {
-    const period = this.rxTimeoutNanos;
-    if (!period) {
-      this.cancelRxTimeout();
-      return;
-    }
-    const remaining = this.lastRxNanos + period - this.rp2040.clock.nanos;
-    if (remaining <= 0) {
-      this.rxTimeoutAlarm.cancel();
-      this.rxTimeout();
-      return;
-    }
-    this.rxTimeoutArmed = true;
-    this.rxTimeoutAlarm.schedule(remaining);
-  }
-
-  /** 대기 중인 시간 초과를 취소하고 RTRIS를 내린다. */
-  private cancelRxTimeout() {
-    this.rxTimeoutAlarm.cancel();
-    this.rxTimeoutArmed = false;
-    this.interrupts.assign(UARTRTINTR, 0);
-  }
-
-  /**
-   * RTINTR는 RX FIFO가 비어 있지 않은 채 새 문자가 32비트 시간 동안 없을 때 켜진다(§4.2.6.4, 412쪽).
-   * FIFO를 읽어 모두 비우거나 UARTICR로 지우면 내려간다. 켜진 뒤에는 새 문자를 받을 때까지 다시 켜지지 않는다.
-   * 가정:
-   * - FIFO를 읽어도 시간을 다시 세지 않는다. 원문은 문자를 받는 경우만 적는다.
-   * - FIFO를 꺼도(한 칸) 같은 조건을 쓴다. 원문은 FIFO 사용 여부로 나누지 않고 "holding register"를 읽는 경우도 적는다.
-   * - UARTEN이 꺼져 있으면 켜지 않는다.
-   */
-  private rxTimeout() {
-    this.rxTimeoutArmed = false;
-    if (this.enabled && !this.rxFIFO.empty) {
-      this.interrupts.set(UARTRTINTR);
-    }
-  }
-
   get flags() {
     const busy = this.txShifting || !this.txFIFO.empty;
     return (
@@ -456,8 +415,7 @@ export class RPUART extends BasePeripheral implements Peripheral {
       return;
     }
     // 가득 차서 버리는 문자도 받은 문자다. 시간 초과를 처음부터 다시 센다.
-    this.lastRxNanos = this.rp2040.clock.nanos;
-    this.scheduleRxTimeout();
+    this.rxTimeout.restart();
     if (this.rxFIFO.full) {
       this.rsrOverrun = true;
       this.dataOverrun = true;
@@ -479,7 +437,7 @@ export class RPUART extends BasePeripheral implements Peripheral {
       case UARTDR: {
         const value = this.rxFIFO.pull();
         if (this.rxFIFO.empty) {
-          this.cancelRxTimeout();
+          this.rxTimeout.cancel();
         }
         this.updateRxInterrupt();
         this.updateDMARequests();
