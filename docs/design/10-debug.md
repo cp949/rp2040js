@@ -91,4 +91,4 @@ SIO와 PPB는 코어마다 달라서 `rp2040.currentCore`를 접근하는 동안
 - `gdb/gdb-server-port.spec.ts`: 가짜 `DebugPort` 위의 서버 시험. 패킷이 어떤 호출로 번역되는지 본다.
 - `gdb/gdb-server.spec.ts`: 실제 칩과 `Simulator` 위의 통합 시험. 옮기기 전과 같은 시험이다.
 - `gdb/gdb-server-registers.spec.ts`: 실제 코어 위에서 `g`·`p`·`P`·T05, target XML, `qRegisterInfo`의 배치를 번호별 표로 고정한다.
-- `gdb/gdb-registers.spec.ts`: 코어 대역과 문자열만 쓰는 `gdb-registers.ts` 단독 시험.
+- `gdb/gdb-registers.spec.ts`: 코어 대역만 쓰는 `gdb-registers.ts` 단독 시험. 실패 시 상태 불변, 경고 함수 생략, 낮은 바이트, 정수가 아닌 번호만 확인한다.

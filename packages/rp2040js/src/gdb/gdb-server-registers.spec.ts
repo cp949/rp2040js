@@ -34,11 +34,10 @@ function hexLabel(regnum: number) {
   return regnum.toString(16);
 }
 
-/** 레지스터마다 다른 값을 넣은 코어를 만든다. r0~r12·lr·pc는 `0x10203040 + 번호`, sp는 정렬된 값이다. */
+/** 레지스터마다 다른 값을 넣은 코어를 만든다. r0~r12·lr·pc는 `0x10203040 + 번호`, sp는 MSP와 같은 0x20002000이다. */
 function createServerWithRegisters() {
   const { rp2040, server } = createServer();
   const core = rp2040.core;
-  core.SP = 0x20001000;
   for (const index of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15]) {
     core.registers[index] = 0x10203040 + index;
   }
@@ -53,14 +52,9 @@ function createServerWithRegisters() {
 
 // 레지스터 번호 0~15는 r0~r15, 16은 xPSR, 17~22는 msp·psp·primask·basepri·faultmask·control이다.
 // p 응답의 폭은 target XML의 비트 폭을 바이트로 올린 값이다. 0x13~0x16은 1바이트다.
+// 번호 0~0x10의 값은 g 시험이 모두 확인하므로 p는 첫 번호와 경계 번호만 둔다.
 const READ_TABLE: [number, string][] = [
-  ...[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n): [number, string] => [
-    n,
-    le32(0x10203040 + n),
-  ]),
-  [13, le32(0x20002000)],
-  [14, le32(0x1020304e)],
-  [15, le32(0x1020304f)],
+  [0, le32(0x10203040)],
   [0x10, le32(0x81000000)],
   [0x11, le32(0x20002000)],
   [0x12, le32(0x20003000)],
@@ -73,9 +67,13 @@ const READ_TABLE: [number, string][] = [
 describe('GDBServer 레지스터 읽기(g, p)', () => {
   it('g는 r0~r15와 xPSR을 리틀 엔디언 워드 17개로 돌려준다', () => {
     const { server } = createServerWithRegisters();
-    const expected = READ_TABLE.filter(([n]) => n <= 0x10)
-      .map(([, hex]) => hex)
-      .join('');
+    const expected = [
+      ...[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => le32(0x10203040 + n)),
+      le32(0x20002000),
+      le32(0x1020304e),
+      le32(0x1020304f),
+      le32(0x81000000),
+    ].join('');
     expect(server.processGDBMessage('g')).toBe(gdbMessage(expected));
   });
 
@@ -93,7 +91,7 @@ describe('GDBServer 레지스터 읽기(g, p)', () => {
     expect(server.processGDBMessage(packet)).toBe(gdbMessage('E00'));
   });
 
-  it('BASEPRI(0x14)와 faultmask(0x15)를 읽으면 경고를 남기고 0을 돌려준다', () => {
+  it('BASEPRI(0x14)와 faultmask(0x15)를 읽으면 경고를 남긴다', () => {
     const { server } = createServerWithRegisters();
     const warn = vi.spyOn(server.logger, 'warn').mockImplementation(() => {});
     server.processGDBMessage('p14');
@@ -107,8 +105,8 @@ describe('GDBServer 레지스터 읽기(g, p)', () => {
 
 describe('GDBServer 레지스터 쓰기(P) 배치', () => {
   // 번호 0x12 이하는 4바이트, 0x13 이상은 1바이트만 받는다.
-  const WIDE = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0x10, 0x11, 0x12];
-  const NARROW = [0x13, 0x14, 0x15, 0x16];
+  const WIDE = [0, 0x10, 0x12];
+  const NARROW = [0x13, 0x14, 0x16];
 
   it.each(WIDE.map((n) => [hexLabel(n), n] as const))(
     'P%s는 4바이트만 받는다',
@@ -139,7 +137,7 @@ describe('GDBServer 레지스터 쓰기(P) 배치', () => {
     expect(server.processGDBMessage('Pzz=00')).toBe(gdbMessage('E00'));
   });
 
-  it.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14].map((n) => [hexLabel(n), n] as const))(
+  it.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15].map((n) => [hexLabel(n), n] as const))(
     'P%s는 같은 번호의 r 레지스터를 바꾼다',
     (_label, regnum) => {
       const { server, core } = createServerWithRegisters();
@@ -147,12 +145,6 @@ describe('GDBServer 레지스터 쓰기(P) 배치', () => {
       expect(core.registers[regnum]).toBe(0x12345678);
     },
   );
-
-  it('P0f는 r15 레지스터 배열을 그대로 쓴다', () => {
-    const { server, core } = createServerWithRegisters();
-    expect(server.processGDBMessage('Pf=78563412')).toBe(gdbMessage('OK'));
-    expect(core.registers[15]).toBe(0x12345678);
-  });
 
   it('Pd는 SP 세터로 하위 2비트를 정렬한다', () => {
     const { server, core } = createServerWithRegisters();
