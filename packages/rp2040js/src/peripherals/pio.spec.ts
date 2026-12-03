@@ -2556,3 +2556,170 @@ describe('PIO: 인터럽트 레지스터와 IRQ 라인', () => {
     expect([IRQ1_INTF, IRQ1_INTE].map((reg) => rp2040.readUint32(reg))).toEqual([0, 0]);
   });
 });
+
+// 시프트 유닛(ISR·OSR·두 카운트)의 방향·포화·임계값 경계를 고정한다.
+// IN은 방향 비트(18)에 따라 ISR의 위나 아래로 밀어 넣고, OUT은 방향 비트(19)에 따라 OSR의 아래나 위에서 꺼낸다.
+// 카운트는 32에서 포화한다(§3.4.4.2, §3.4.5.2).
+describe('PIO: 시프트 유닛 방향·카운트·임계값 경계', () => {
+  const PULL_THRESH_8 = 8 << SHIFTCTRL_PULL_THRESH_SHIFT;
+  const PUSH_THRESH_8 = 8 << SHIFTCTRL_PUSH_THRESH_SHIFT;
+  const SM0_RESTART = 1 << 4;
+
+  function createMachine(shiftCtrl: number) {
+    const rp2040 = new RP2040();
+    const sm = rp2040.pio[0].machines[0];
+    const exec = (opcode: number) => rp2040.writeUint32(SM0_INSTR, opcode);
+    rp2040.writeUint32(SM0_SHIFTCTRL, shiftCtrl);
+    rp2040.writeUint32(CTRL, SM0_RESTART);
+    // TX FIFO를 거쳐 OSR에 값을 싣는다(카운트 0).
+    const loadOsr = (value: number) => {
+      rp2040.writeUint32(TXF0, value);
+      exec(pioPULL(false, false));
+    };
+    // OSR을 거쳐 X에 32비트 패턴을 싣는다.
+    const loadX = (value: number) => {
+      loadOsr(value);
+      exec(pioMOV(PIO_MOV_DEST_X, PIO_OP_NONE, PIO_SRC_OSR));
+    };
+    return { rp2040, sm, exec, loadOsr, loadX };
+  }
+
+  it('IN 오른쪽 시프트는 ISR을 아래로 밀고 새 비트를 위에서 넣는다', () => {
+    const { sm, exec, loadX } = createMachine(IN_SHIFTDIR);
+    loadX(0x000000a5);
+    exec(pioIN(PIO_SRC_X, 8));
+    expect(sm.inputShiftReg >>> 0).toBe(0xa5000000);
+    exec(pioIN(PIO_SRC_X, 4));
+    expect(sm.inputShiftReg >>> 0).toBe(0x5a500000);
+    expect(sm.inputShiftCount).toBe(12);
+  });
+
+  it('IN 왼쪽 시프트는 ISR을 위로 밀고 새 비트를 아래에서 넣는다', () => {
+    const { sm, exec, loadX } = createMachine(0);
+    loadX(0x000000a5);
+    exec(pioIN(PIO_SRC_X, 8));
+    expect(sm.inputShiftReg >>> 0).toBe(0x000000a5);
+    exec(pioIN(PIO_SRC_X, 4));
+    expect(sm.inputShiftReg >>> 0).toBe(0x00000a55);
+    expect(sm.inputShiftCount).toBe(12);
+  });
+
+  it('IN은 비트 수 위의 소스 비트를 버린다', () => {
+    const { sm, exec, loadX } = createMachine(0);
+    loadX(0xffffffff);
+    exec(pioIN(PIO_SRC_X, 4));
+    expect(sm.inputShiftReg >>> 0).toBe(0xf);
+  });
+
+  it('IN X, 32는 ISR 전체를 소스로 바꾸고 카운트를 32로 둔다', () => {
+    const { sm, exec, loadX } = createMachine(IN_SHIFTDIR);
+    loadX(0x12345678);
+    exec(pioIN(PIO_SRC_NULL, 4));
+    exec(pioIN(PIO_SRC_X, 32));
+    expect(sm.inputShiftReg >>> 0).toBe(0x12345678);
+    expect(sm.inputShiftCount).toBe(32);
+  });
+
+  it('ISR 카운트는 32에서 포화한다', () => {
+    const { sm, exec } = createMachine(IN_SHIFTDIR);
+    exec(pioIN(PIO_SRC_NULL, 20));
+    exec(pioIN(PIO_SRC_NULL, 20));
+    expect(sm.inputShiftCount).toBe(32);
+  });
+
+  it('autopush는 카운트가 임계값에 정확히 닿을 때 넣고 ISR과 카운트를 0으로 둔다', () => {
+    const { rp2040, sm, exec, loadX } = createMachine(
+      IN_SHIFTDIR | SHIFTCTRL_AUTOPUSH | PUSH_THRESH_8,
+    );
+    loadX(0xf);
+    exec(pioIN(PIO_SRC_X, 4));
+    expect(rp2040.readUint32(FSTAT) & FSTAT_RXEMPTY).toBeTruthy();
+    exec(pioIN(PIO_SRC_X, 4));
+    expect(rp2040.readUint32(FSTAT) & FSTAT_RXEMPTY).toBe(0);
+    expect(rp2040.readUint32(RXF0) >>> 0).toBe(0xff000000);
+    expect(sm.inputShiftReg).toBe(0);
+    expect(sm.inputShiftCount).toBe(0);
+  });
+
+  it('PUSH_THRESH 0은 32비트로 읽어 31비트까지는 autopush하지 않는다', () => {
+    const { rp2040, sm, exec } = createMachine(IN_SHIFTDIR | SHIFTCTRL_AUTOPUSH);
+    exec(pioIN(PIO_SRC_NULL, 16));
+    exec(pioIN(PIO_SRC_NULL, 15));
+    expect(sm.inputShiftCount).toBe(31);
+    expect(rp2040.readUint32(FSTAT) & FSTAT_RXEMPTY).toBeTruthy();
+    exec(pioIN(PIO_SRC_NULL, 1));
+    expect(rp2040.readUint32(FSTAT) & FSTAT_RXEMPTY).toBe(0);
+    expect(sm.inputShiftCount).toBe(0);
+  });
+
+  it('OUT 오른쪽 시프트는 OSR의 아래 비트를 꺼내고 OSR을 아래로 민다', () => {
+    const { sm, exec, loadOsr } = createMachine(OUT_SHIFTDIR);
+    loadOsr(0x12345678);
+    exec(pioOUT(PIO_DEST_X, 4));
+    expect(sm.x).toBe(0x8);
+    expect(sm.outputShiftReg >>> 0).toBe(0x01234567);
+    expect(sm.outputShiftCount).toBe(4);
+  });
+
+  it('OUT 왼쪽 시프트는 OSR의 위 비트를 꺼내고 OSR을 위로 민다', () => {
+    const { sm, exec, loadOsr } = createMachine(0);
+    loadOsr(0x12345678);
+    exec(pioOUT(PIO_DEST_X, 4));
+    expect(sm.x).toBe(0x1);
+    expect(sm.outputShiftReg >>> 0).toBe(0x23456780);
+    expect(sm.outputShiftCount).toBe(4);
+  });
+
+  it('OSR 카운트는 32에서 포화한다', () => {
+    const { sm, exec, loadOsr } = createMachine(OUT_SHIFTDIR);
+    loadOsr(0x12345678);
+    exec(pioOUT(PIO_DEST_NULL, 20));
+    exec(pioOUT(PIO_DEST_NULL, 20));
+    expect(sm.outputShiftCount).toBe(32);
+  });
+
+  it('JMP !OSRE는 카운트가 임계값 아래일 때만 분기한다', () => {
+    const { sm, exec, loadOsr } = createMachine(OUT_SHIFTDIR | PULL_THRESH_8);
+    loadOsr(0x12345678);
+    exec(pioOUT(PIO_DEST_NULL, 7));
+    exec(pioJMP(PIO_COND_NOTEMPTYOSR, 9));
+    expect(sm.pc).toBe(9);
+    exec(pioJMP(PIO_COND_ALWAYS, 0));
+    exec(pioOUT(PIO_DEST_NULL, 1));
+    exec(pioJMP(PIO_COND_NOTEMPTYOSR, 9));
+    expect(sm.pc).toBe(0);
+  });
+
+  it('autopull 임계값 32에서 OUT X, 32는 카운트를 32로 만든 같은 사이클에 다시 채운다', () => {
+    const { rp2040, sm, exec } = createMachine(OUT_SHIFTDIR | SHIFTCTRL_AUTOPULL);
+    rp2040.writeUint32(TXF0, 0xaaaaaaaa);
+    rp2040.writeUint32(TXF0, 0xbbbbbbbb);
+    exec(pioOUT(PIO_DEST_X, 32)); // 리셋 직후 카운트 32라 먼저 채운 뒤 내보낸다
+    expect(sm.x >>> 0).toBe(0xaaaaaaaa);
+    expect(sm.outputShiftReg >>> 0).toBe(0xbbbbbbbb);
+    expect(sm.outputShiftCount).toBe(0);
+  });
+
+  it('MOV ISR과 MOV OSR은 카운트를 0으로 둔다', () => {
+    const { sm, exec } = createMachine(0);
+    exec(pioIN(PIO_SRC_NULL, 8));
+    exec(pioMOV(PIO_MOV_DEST_ISR, PIO_OP_INVERT, PIO_SRC_NULL));
+    expect(sm.inputShiftReg >>> 0).toBe(0xffffffff);
+    expect(sm.inputShiftCount).toBe(0);
+    exec(pioMOV(PIO_MOV_DEST_OSR, PIO_OP_INVERT, PIO_SRC_NULL));
+    expect(sm.outputShiftReg >>> 0).toBe(0xffffffff);
+    expect(sm.outputShiftCount).toBe(0);
+  });
+
+  it('SM_RESTART는 OSR의 값은 두고 카운트만 32로, ISR은 값과 카운트를 모두 0으로 둔다', () => {
+    const { rp2040, sm, exec } = createMachine(0);
+    exec(pioMOV(PIO_MOV_DEST_OSR, PIO_OP_INVERT, PIO_SRC_NULL));
+    exec(pioMOV(PIO_MOV_DEST_ISR, PIO_OP_INVERT, PIO_SRC_NULL));
+    exec(pioIN(PIO_SRC_NULL, 4));
+    rp2040.writeUint32(CTRL, SM0_RESTART);
+    expect(sm.outputShiftReg >>> 0).toBe(0xffffffff);
+    expect(sm.outputShiftCount).toBe(32);
+    expect(sm.inputShiftReg).toBe(0);
+    expect(sm.inputShiftCount).toBe(0);
+  });
+});
