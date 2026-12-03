@@ -4,12 +4,13 @@
 
 ## 구성
 
-| 역할                                           | 담당                                                                                                                         |
-| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| 프로토콜, 스레드 선택 상태, 레지스터 번호 배치 | `GDBServer`. 패킷 파싱, 응답 만들기, 스레드 번호 ↔ 코어 번호, `Hg`·`Hc`·`qC` 선택, 레지스터 읽기·쓰기, `target.stop()` 호출. |
-| 코어 멈춤, 단계 실행, BKPT 알림, 메모리 접근   | `DebugControl`. `DebugPort`를 구현한다.                                                                                      |
-| 멈춤 표시와 단계 실행의 실제 처리              | `CoreScheduler`. `DebugControl`이 `setDebugHalted()`, `debugHalted`, `RP2040.step()`·`stepAlone()`을 통해 쓴다.              |
-| 실행 시작·정지                                 | `IGDBTarget`의 `execute()`·`stop()`. `Simulator`가 구현한다. `DebugControl`은 실행 루프를 모른다.                            |
+| 역할                                         | 담당                                                                                                            |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| 프로토콜, 스레드 선택 상태                   | `GDBServer`. 패킷 파싱, 응답 만들기, 스레드 번호 ↔ 코어 번호, `Hg`·`Hc`·`qC` 선택, `target.stop()` 호출.        |
+| GDB 레지스터 번호 배치                       | `gdb/gdb-registers.ts`. 번호별 이름·폭·코어 접근을 한 표로 갖고 서버가 이 module의 함수를 부른다.               |
+| 코어 멈춤, 단계 실행, BKPT 알림, 메모리 접근 | `DebugControl`. `DebugPort`를 구현한다.                                                                         |
+| 멈춤 표시와 단계 실행의 실제 처리            | `CoreScheduler`. `DebugControl`이 `setDebugHalted()`, `debugHalted`, `RP2040.step()`·`stepAlone()`을 통해 쓴다. |
+| 실행 시작·정지                               | `IGDBTarget`의 `execute()`·`stop()`. `Simulator`가 구현한다. `DebugControl`은 실행 루프를 모른다.               |
 
 `IGDBTarget`은 `debug`, `executing`, `execute()`, `stop()`만 가진다. `rp2040` 필드는 없다. 서버 시험은 호출을 기록하는 가짜 `DebugPort`를 쓴다.
 
@@ -52,7 +53,7 @@ SIO와 PPB는 코어마다 달라서 `rp2040.currentCore`를 접근하는 동안
 
 ## 경계와 한계
 
-- 레지스터는 `DebugPort`에 없다. 서버가 `cores[i].registers`, `xPSR`, `readSpecialRegister()`를 직접 읽고 쓴다. GDB 레지스터 번호 배치가 프로토콜 쪽 지식이기 때문이다.
+- 레지스터는 `DebugPort`에 없다. `gdb-registers.ts`가 코어의 `registers`, `SP`, `xPSR`, `readSpecialRegister()`, `writeSpecialRegister()`를 읽고 쓴다. GDB 레지스터 번호 배치가 프로토콜 쪽 지식이기 때문이다.
 - `DebugControl`은 `rp2040.currentCore`와 `onBreak`를 직접 쓴다. 칩 객체에 대한 의존이 남아 있다.
 - `attach()` 없이 `step()`을 부르면 BKPT 되감기와 반환값이 없다. 서버는 항상 붙인 뒤에 부른다.
 - 서버 `m`·`M`의 디버그 로그(`Write ... to ...`)는 옮기면서 없어졌다.
@@ -62,8 +63,30 @@ SIO와 PPB는 코어마다 달라서 `rp2040.currentCore`를 접근하는 동안
 - 코어가 둘이므로 단계 실행한 코어가 아닌 코어는 하나뿐이다. 그 코어가 한 `step()` 안에서 BKPT를 여러 번 실행해도 반환값은 그 코어 하나다.
 - GDB는 정지 상태에서만 단계 실행을 보낸다. 실행 중에 `s`가 오면 BKPT 때 `target.stop()`이 불리지 않는다. Ctrl-C는 `stop()`을 먼저 부른다.
 
+## 레지스터 배치
+
+`gdb/gdb-registers.ts`의 `REGISTERS` 표가 GDB 레지스터 번호 0~0x16의 배치를 한 곳에서 정한다. 서버는 번호를 직접 해석하지 않는다.
+
+| 번호        | 레지스터           | 코어 접근                                                        |
+| ----------- | ------------------ | ---------------------------------------------------------------- |
+| 0~12, 14~15 | r0~r12, lr, pc     | `registers[번호]`                                                |
+| 13          | sp                 | 읽기는 `registers[13]`, 쓰기는 하위 2비트를 버리는 `SP` 세터     |
+| 0x10        | xPSR               | `xPSR`                                                           |
+| 0x11~0x13   | msp, psp, primask  | SYSm으로 `readSpecialRegister()`·`writeSpecialRegister()`        |
+| 0x14, 0x15  | basepri, faultmask | 구현하지 않았다. 읽으면 0이고 쓰기는 버리며 둘 다 경고를 남긴다. |
+| 0x16        | control            | SYSm으로 특수 레지스터 접근                                      |
+
+- 같은 표에서 `g`·`p`·`P` 응답, T05 정지 응답의 레지스터 목록, target XML(`GDB_TARGET_XML`), lldb `qRegisterInfo`가 나온다.
+- 외부에 드러나는 함수는 `readAllRegisters()`, `readRegister()`, `writeRegister()`, `stopReplyRegisters()`, `lldbRegisterInfo()`와 상수 `GDB_TARGET_XML`이다.
+- `writeRegister()`는 값의 바이트 수가 레지스터 폭(비트 폭을 올림한 바이트)과 다르거나 번호가 없으면 false를 돌려준다. 서버는 이때 `E00`으로 답한다.
+- `readRegister()`는 번호가 없으면 undefined를 돌려준다. 서버는 이때 빈 응답을 보낸다.
+- BASEPRI·faultmask 경고는 module이 직접 남기지 않고 서버가 넘기는 `warn` 함수로 남긴다.
+- 번호 0x10 이하의 `p` 응답과 `g`는 코어 값을 4바이트 리틀 엔디언으로 보낸다. 0x13~0x16의 `p` 응답도 4바이트다. `P`는 target XML 폭을 따라 0x13~0x16에서 1바이트를 받는다. 두 폭이 어긋난다.
+
 ## 검증
 
 - `debug-control.spec.ts`: 실제 칩 위의 `DebugControl` 시험(멈춤, 혼자·함께 단계 실행, 되감기, 반환값, 붙이기·떼기, 메모리 쓰기 쪼개기, 코어 관점).
 - `gdb/gdb-server-port.spec.ts`: 가짜 `DebugPort` 위의 서버 시험. 패킷이 어떤 호출로 번역되는지 본다.
 - `gdb/gdb-server.spec.ts`: 실제 칩과 `Simulator` 위의 통합 시험. 옮기기 전과 같은 시험이다.
+- `gdb/gdb-server-registers.spec.ts`: 실제 코어 위에서 `g`·`p`·`P`·T05, target XML, `qRegisterInfo`의 배치를 번호별 표로 고정한다.
+- `gdb/gdb-registers.spec.ts`: 코어 대역과 문자열만 쓰는 `gdb-registers.ts` 단독 시험.

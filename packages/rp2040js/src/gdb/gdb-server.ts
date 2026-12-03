@@ -4,76 +4,25 @@
  * Copyright (C) 2021, Uri Shaked
  */
 
-import { CortexM0Core, SYSM_CONTROL, SYSM_MSP, SYSM_PRIMASK, SYSM_PSP } from '../cortex-m0-core.js';
+import type { CortexM0Core } from '../cortex-m0-core.js';
 import { ConsoleLogger, LogLevel, Logger } from '../utils/logging.js';
 import { GDBConnection } from './gdb-connection.js';
-import { IGDBTarget } from './gdb-target.js';
 import {
-  decodeHexBuf,
-  encodeHexBuf,
-  encodeHexByte,
-  encodeHexUint32,
-  gdbMessage,
-} from './gdb-utils.js';
+  GDB_TARGET_XML,
+  lldbRegisterInfo,
+  readAllRegisters,
+  readRegister,
+  stopReplyRegisters,
+  writeRegister,
+} from './gdb-registers.js';
+import { IGDBTarget } from './gdb-target.js';
+import { decodeHexBuf, encodeHexByte, gdbMessage } from './gdb-utils.js';
 
 /** GDB 스레드 번호. core0이 1, core1이 2다. OpenOCD의 RP2040 설정도 코어를 이 번호로 보인다. */
 const THREAD_IDS = [1, 2] as const;
 
 /* string value: armv6m-none-unknown-eabi */
 const lldbTriple = '61726d76366d2d6e6f6e652d756e6b6e6f776e2d65616269';
-
-const registers = [
-  `name:r0;bitsize:32;offset:0;encoding:int;format:hex;set:General Purpose Registers;generic:arg1;gcc:0;dwarf:0;`,
-  `name:r1;bitsize:32;offset:4;encoding:int;format:hex;set:General Purpose Registers;generic:arg2;gcc:1;dwarf:1;`,
-  `name:r2;bitsize:32;offset:8;encoding:int;format:hex;set:General Purpose Registers;generic:arg3;gcc:2;dwarf:2;`,
-  `name:r3;bitsize:32;offset:12;encoding:int;format:hex;set:General Purpose Registers;generic:arg4;gcc:3;dwarf:3;`,
-  `name:r4;bitsize:32;offset:16;encoding:int;format:hex;set:General Purpose Registers;gcc:4;dwarf:4;`,
-  `name:r5;bitsize:32;offset:20;encoding:int;format:hex;set:General Purpose Registers;gcc:5;dwarf:5;`,
-  `name:r6;bitsize:32;offset:24;encoding:int;format:hex;set:General Purpose Registers;gcc:6;dwarf:6;`,
-  `name:r7;bitsize:32;offset:28;encoding:int;format:hex;set:General Purpose Registers;gcc:7;dwarf:7;`,
-  `name:r8;bitsize:32;offset:32;encoding:int;format:hex;set:General Purpose Registers;gcc:8;dwarf:8;`,
-  `name:r9;bitsize:32;offset:36;encoding:int;format:hex;set:General Purpose Registers;gcc:9;dwarf:9;`,
-  `name:r10;bitsize:32;offset:40;encoding:int;format:hex;set:General Purpose Registers;gcc:10;dwarf:10;`,
-  `name:r11;bitsize:32;offset:44;encoding:int;format:hex;set:General Purpose Registers;generic:fp;gcc:11;dwarf:11;`,
-  `name:r12;bitsize:32;offset:48;encoding:int;format:hex;set:General Purpose Registers;gcc:12;dwarf:12;`,
-  `name:sp;bitsize:32;offset:52;encoding:int;format:hex;set:General Purpose Registers;generic:sp;alt-name:r13;gcc:13;dwarf:13;`,
-  `name:lr;bitsize:32;offset:56;encoding:int;format:hex;set:General Purpose Registers;generic:ra;alt-name:r14;gcc:14;dwarf:14;`,
-  `name:pc;bitsize:32;offset:60;encoding:int;format:hex;set:General Purpose Registers;generic:pc;alt-name:r15;gcc:15;dwarf:15;`,
-  `name:cpsr;bitsize:32;offset:64;encoding:int;format:hex;set:General Purpose Registers;generic:flags;alt-name:psr;gcc:16;dwarf:16;`,
-];
-
-const targetXML = `<?xml version="1.0"?>
-<!DOCTYPE target SYSTEM "gdb-target.dtd">
-<target version="1.0">
-<architecture>arm</architecture>
-<feature name="org.gnu.gdb.arm.m-profile">
-<reg name="r0" bitsize="32" regnum="0" save-restore="yes" type="int" group="general"/>
-<reg name="r1" bitsize="32" regnum="1" save-restore="yes" type="int" group="general"/>
-<reg name="r2" bitsize="32" regnum="2" save-restore="yes" type="int" group="general"/>
-<reg name="r3" bitsize="32" regnum="3" save-restore="yes" type="int" group="general"/>
-<reg name="r4" bitsize="32" regnum="4" save-restore="yes" type="int" group="general"/>
-<reg name="r5" bitsize="32" regnum="5" save-restore="yes" type="int" group="general"/>
-<reg name="r6" bitsize="32" regnum="6" save-restore="yes" type="int" group="general"/>
-<reg name="r7" bitsize="32" regnum="7" save-restore="yes" type="int" group="general"/>
-<reg name="r8" bitsize="32" regnum="8" save-restore="yes" type="int" group="general"/>
-<reg name="r9" bitsize="32" regnum="9" save-restore="yes" type="int" group="general"/>
-<reg name="r10" bitsize="32" regnum="10" save-restore="yes" type="int" group="general"/>
-<reg name="r11" bitsize="32" regnum="11" save-restore="yes" type="int" group="general"/>
-<reg name="r12" bitsize="32" regnum="12" save-restore="yes" type="int" group="general"/>
-<reg name="sp" bitsize="32" regnum="13" save-restore="yes" type="data_ptr" group="general"/>
-<reg name="lr" bitsize="32" regnum="14" save-restore="yes" type="int" group="general"/>
-<reg name="pc" bitsize="32" regnum="15" save-restore="yes" type="code_ptr" group="general"/>
-<reg name="xPSR" bitsize="32" regnum="16" save-restore="yes" type="int" group="general"/>
-</feature>
-<feature name="org.gnu.gdb.arm.m-system">
-<reg name="msp" bitsize="32" regnum="17" save-restore="yes" type="data_ptr" group="system"/>
-<reg name="psp" bitsize="32" regnum="18" save-restore="yes" type="data_ptr" group="system"/>
-<reg name="primask" bitsize="1" regnum="19" save-restore="yes" type="int8" group="system"/>
-<reg name="basepri" bitsize="8" regnum="20" save-restore="yes" type="int8" group="system"/>
-<reg name="faultmask" bitsize="1" regnum="21" save-restore="yes" type="int8" group="system"/>
-<reg name="control" bitsize="2" regnum="22" save-restore="yes" type="int8" group="system"/>
-</feature>
-</target>`;
 
 const LOG_NAME = 'GDBServer';
 
@@ -135,11 +84,11 @@ export class GDBServer {
           return gdbMessage(`QC${this.stopThread.toString(16)}`);
         }
         if (cmd.startsWith('qXfer:features:read:target.xml')) {
-          return gdbMessage('l' + targetXML);
+          return gdbMessage('l' + GDB_TARGET_XML);
         }
         if (cmd.startsWith('qRegisterInfo')) {
           const index = parseInt(cmd.substring(13), 16);
-          const register = registers[index];
+          const register = lldbRegisterInfo(index);
           if (register) {
             return gdbMessage(register);
           } else {
@@ -227,39 +176,18 @@ export class GDBServer {
           this.stepThreadOnce(this.continueThread || this.stopThread, this.continueThread !== 0),
         );
 
-      case 'g': {
+      case 'g':
         // Read registers
-        const buf = new Uint32Array(17);
-        buf.set(core.registers);
-        buf[16] = core.xPSR;
-        return gdbMessage(encodeHexBuf(new Uint8Array(buf.buffer)));
-      }
+        return gdbMessage(readAllRegisters(core));
 
       case 'p': {
         // Read register
         const registerIndex = parseInt(cmd.substr(1), 16);
-        if (registerIndex >= 0 && registerIndex <= 15) {
-          return gdbMessage(encodeHexUint32(core.registers[registerIndex]));
-        }
-        const specialRegister = (sysm: number) =>
-          gdbMessage(encodeHexUint32(core.readSpecialRegister(sysm)));
-        switch (registerIndex) {
-          case 0x10:
-            return gdbMessage(encodeHexUint32(core.xPSR));
-          case 0x11:
-            return specialRegister(SYSM_MSP);
-          case 0x12:
-            return specialRegister(SYSM_PSP);
-          case 0x13:
-            return specialRegister(SYSM_PRIMASK);
-          case 0x14:
-            this.logger.warn(LOG_NAME, 'TODO BASEPRI');
-            return gdbMessage(encodeHexUint32(0)); // TODO BASEPRI
-          case 0x15:
-            this.logger.warn(LOG_NAME, 'TODO faultmask');
-            return gdbMessage(encodeHexUint32(0)); // TODO faultmask
-          case 0x16:
-            return specialRegister(SYSM_CONTROL);
+        const value = readRegister(core, registerIndex, (message) =>
+          this.logger.warn(LOG_NAME, message),
+        );
+        if (value !== undefined) {
+          return gdbMessage(value);
         }
         break;
       }
@@ -269,45 +197,10 @@ export class GDBServer {
         const params = cmd.substring(1).split('=');
         const registerIndex = parseInt(params[0], 16);
         const registerValue = params[1].trim();
-        const registerBytes = registerIndex > 0x12 ? 1 : 4;
-        const decodedValue = decodeHexBuf(registerValue);
-        if (registerIndex < 0 || registerIndex > 0x16 || decodedValue.length !== registerBytes) {
-          return gdbMessage('E00');
-        }
-        const valueBuffer = new Uint8Array(4);
-        valueBuffer.set(decodedValue.slice(0, 4));
-        const value = new DataView(valueBuffer.buffer).getUint32(0, true);
-        switch (registerIndex) {
-          case 0x10:
-            core.xPSR = value;
-            break;
-          case 0x11:
-            core.writeSpecialRegister(SYSM_MSP, value);
-            break;
-          case 0x12:
-            core.writeSpecialRegister(SYSM_PSP, value);
-            break;
-          case 0x13:
-            core.writeSpecialRegister(SYSM_PRIMASK, value);
-            break;
-          case 0x14:
-            this.logger.warn(LOG_NAME, 'TODO BASEPRI');
-            break; // TODO BASEPRI
-          case 0x15:
-            this.logger.warn(LOG_NAME, 'TODO faultmask');
-            break; // TODO faultmask
-          case 0x16:
-            core.writeSpecialRegister(SYSM_CONTROL, value);
-            break;
-          case 13:
-            // SP의 비트 1:0은 RES0이다. 다른 경로와 같이 SP 세터로 정렬한다.
-            core.SP = value;
-            break;
-          default:
-            core.registers[registerIndex] = value;
-            break;
-        }
-        return gdbMessage('OK');
+        const written = writeRegister(core, registerIndex, decodeHexBuf(registerValue), (message) =>
+          this.logger.warn(LOG_NAME, message),
+        );
+        return gdbMessage(written ? 'OK' : 'E00');
       }
 
       case 'm': {
@@ -401,12 +294,7 @@ export class GDBServer {
       return this.stopReply();
     }
     this.setStopThread(threadId);
-    const registerStatus = [];
-    for (let i = 0; i < 17; i++) {
-      const value = i === 16 ? core.xPSR : core.registers[i];
-      registerStatus.push(`${encodeHexByte(i)}:${encodeHexUint32(value)}`);
-    }
-    return `T05${registerStatus.join(';')};thread:${threadId.toString(16)};reason:trace;`;
+    return `T05${stopReplyRegisters(core)};thread:${threadId.toString(16)};reason:trace;`;
   }
 
   private stopReply() {
