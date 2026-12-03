@@ -1,4 +1,21 @@
 import { describe, expect, it } from 'vitest';
+import {
+  INTR,
+  DMA_BASE,
+  EN,
+  DATA_SIZE_SHIFT,
+  INCR_WRITE,
+  INCR_READ,
+  CHAIN_TO_SHIFT,
+  TREQ_SEL_SHIFT,
+  BUSY,
+  TREQ_PERMANENT,
+  SRC,
+  DST,
+  TREQ_TIMER0,
+  ATOMIC_XOR,
+  ATOMIC_SET,
+} from '../../test-utils/dma-test-utils.js';
 import { MockClock } from '../clock/mock-clock.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
@@ -13,7 +30,6 @@ const CH6_READ_ADDR = 0x50000180;
 const CH6_WRITE_ADDR = 0x50000184;
 const CH6_TRANS_COUNT = 0x50000188;
 const CH6_CTRL_TRIG = 0x5000018c;
-const INTR = 0x50000400;
 const INTE0 = 0x50000404;
 const INTF0 = 0x50000408;
 const INTS0 = 0x5000040c;
@@ -25,18 +41,7 @@ const FIFO_LEVELS = 0x50000440;
 const CHAN_ABORT = 0x50000444;
 
 // First offset past the 12 per-channel register blocks (12 * 0x40 = 0x300).
-const DMA_BASE = 0x50000000;
 const PAST_CHANNELS = DMA_BASE + 0x300;
-
-const EN = bit(0);
-const DATA_SIZE_SHIFT = 2;
-const INCR_WRITE = bit(5);
-const INCR_READ = bit(4);
-const CHAIN_TO_SHIFT = 11;
-const TREQ_SEL_SHIFT = 15;
-const BUSY = bit(24);
-
-const TREQ_PERMANENT = 0x3f;
 
 describe('DMA', () => {
   it('should support DMA channel chaining', () => {
@@ -494,17 +499,10 @@ describe('DMA: 인터럽트 레지스터와 IRQ 라인', () => {
   });
 });
 
-// 전송 시퀀스(트리거부터 완료·중단까지)의 수명 규칙을 버스 경계에서 고정한다.
-// 가상 시계(MockClock)로 진행해 결정적이다. 규칙은 docs/design/16-dma-sequence.md에 있다.
-const SRC = 0x20001000;
-const DST = 0x20002000;
 const CTRL_TRIG_OFFSET = 0x0c;
 const AL1_CTRL_OFFSET = 0x10;
 const TRANS_COUNT_OFFSET = 0x08;
 const TIMER0_ADDR = DMA_BASE + 0x420;
-const TREQ_TIMER0 = 0x3b;
-const ATOMIC_XOR = 0x1000;
-const ATOMIC_SET = 0x2000;
 const ATOMIC_CLR = 0x3000;
 
 /** 항상 전송하는 32비트 복사 CTRL 값 */
