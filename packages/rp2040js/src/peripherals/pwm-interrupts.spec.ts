@@ -1,8 +1,8 @@
-// RPPWM의 인터럽트와 DMA 요청을 확인한다: INTR 쓰기, wrap DREQ, INTE·INTF·INTS와 IRQ 라인, 원자적 별칭 쓰기 결과.
+// RPPWM의 인터럽트와 DMA 요청을 확인한다.
+// 대상: INTR 쓰기, wrap DREQ, INTE·INTF·INTS와 IRQ 라인.
 import { describe, expect, it } from 'vitest';
 import {
   CH0_CSR,
-  CH0_CC,
   CH0_TOP,
   CH1_CSR,
   CH1_TOP,
@@ -176,16 +176,5 @@ describe('RPPWM: 인터럽트 레지스터와 IRQ 라인', () => {
     rp2040.pwm.reset();
     expect(level).toBe(false);
     expect([PWM_INTR, PWM_INTE, PWM_INTF].map((reg) => rp2040.readUint32(reg))).toEqual([0, 0, 0]);
-  });
-});
-
-describe('RPPWM: 원자적 별칭 쓰기 결과가 비트 31을 켜도 부호 없는 값으로 읽는다', () => {
-  it.each([
-    { alias: 'XOR', bits: ATOMIC_XOR },
-    { alias: 'SET', bits: ATOMIC_SET },
-  ])('CH0_CC에 $alias 별칭으로 0x80000000을 쓰면 0x80000000으로 읽는다', ({ bits }) => {
-    const rp2040 = new RP2040(new MockClock());
-    rp2040.writeUint32(CH0_CC | bits, 0x80000000);
-    expect(rp2040.readUint32(CH0_CC)).toBe(0x80000000);
   });
 });

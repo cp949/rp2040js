@@ -1,5 +1,6 @@
 // RPPWM의 카운터 동작을 확인한다: DIV 쓰기, PH_ADV·PH_RET, B 핀 입력으로 세는 분주 모드, 전체 EN 레지스터(0xa0).
 // 경계: B 핀 입력 모드는 카운터를 세는 방식이라 이 파일에 둔다. A·B 출력 파형은 pwm-output.spec.ts에 둔다.
+// B 핀으로 세는 모드에서 A 출력과 wrap 인터럽트를 보는 시험도 그 묶음과 함께 이 파일에 둔다.
 import { describe, expect, it } from 'vitest';
 import {
   PWM_BASE,

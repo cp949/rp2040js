@@ -1,4 +1,5 @@
-// TX FIFO, 프레임 전송, RX 오버런과 RX FIFO 상태를 확인한다.
+// TX FIFO, 프레임 전송, RX 오버런과 RX FIFO 상태, UARTCR.LBE 루프백을 확인한다.
+// 경계: LBE 루프백은 레지스터 저장을 보는 시험이 일부 있지만 데이터 경로를 보는 시험이 대부분이라 이 파일에 둔다.
 import { describe, expect, it } from 'vitest';
 import {
   UARTIBRD,
@@ -400,5 +401,74 @@ describe('UART', () => {
         expect(sent).toEqual([]);
       });
     });
+  });
+});
+
+// §4.2.3.2.6(409쪽), 표 454 LBE(419쪽)
+describe('RPUART: UARTCR.LBE 루프백', () => {
+  const UARTDR = 0x00;
+  const UARTFR = 0x18;
+  const LBE = 1 << 7;
+  const FR_RXFE = 1 << 4;
+
+  function createUart(control = UARTEN | TXE | RXE | LBE, lcrh = 0x70) {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    const uart = rp2040.uart[0];
+    const sent: number[] = [];
+    uart.onByte = (value) => sent.push(value);
+    uart.writeUint32(OFFSET_UARTLCR_H, lcrh);
+    uart.writeUint32(UARTCR, control);
+    return { clock, uart, sent };
+  }
+
+  it('UARTCR 비트 7을 저장하고 읽는다', () => {
+    const { uart } = createUart();
+    expect(uart.readUint32(UARTCR)).toBe(UARTEN | TXE | RXE | LBE);
+  });
+
+  it('LBE=1이면 보낸 문자가 RX FIFO로 돌아오고 외부로 나가지 않는다', () => {
+    const { uart, sent } = createUart();
+    uart.writeUint32(UARTDR, 0x41);
+    expect(uart.readUint32(UARTFR) & FR_RXFE).toBe(0);
+    expect(uart.readUint32(UARTDR)).toBe(0x41);
+    expect(sent).toEqual([]);
+  });
+
+  it('프레임 시간이 지난 뒤에 RX FIFO로 돌아온다', () => {
+    const { clock, uart } = createUart();
+    uart.writeUint32(UARTIBRD, 6250);
+    uart.writeUint32(OFFSET_UARTLCR_H, 0x70);
+    uart.writeUint32(UARTDR, 0x41);
+    expect(uart.readUint32(UARTFR) & FR_RXFE).toBe(FR_RXFE);
+    clock.advance(8_000);
+    expect(uart.readUint32(UARTFR) & FR_RXFE).toBe(0);
+    expect(uart.readUint32(UARTDR)).toBe(0x41);
+  });
+
+  it('받는 쪽은 단어 길이로 자른다', () => {
+    const { uart } = createUart(UARTEN | TXE | RXE | LBE, 0x10); // WLEN=5
+    uart.writeUint32(UARTDR, 0xff);
+    expect(uart.readUint32(UARTDR)).toBe(0x1f);
+  });
+
+  it('LBE=0이면 외부로 나가고 돌아오지 않는다', () => {
+    const { uart, sent } = createUart(UARTEN | TXE | RXE);
+    uart.writeUint32(UARTDR, 0x41);
+    expect(sent).toEqual([0x41]);
+    expect(uart.readUint32(UARTFR) & FR_RXFE).toBe(FR_RXFE);
+  });
+
+  it('RXE가 꺼져 있으면 돌아온 문자를 받지 않는다', () => {
+    const { uart, sent } = createUart(UARTEN | TXE | LBE);
+    uart.writeUint32(UARTDR, 0x41);
+    expect(sent).toEqual([]);
+    expect(uart.readUint32(UARTFR) & FR_RXFE).toBe(FR_RXFE);
+  });
+
+  it('돌아온 문자가 RX 인터럽트를 켠다', () => {
+    const { uart } = createUart(UARTEN | TXE | RXE | LBE, 0x60);
+    uart.writeUint32(UARTDR, 0x41);
+    expect(uart.readUint32(0x3c) & (1 << 4)).toBe(1 << 4);
   });
 });
