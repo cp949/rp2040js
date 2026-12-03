@@ -9,7 +9,7 @@ USB 장치 엔드포인트의 버퍼 처리가 데이터시트를 따르도록 �
 - 동작 변경: OUT의 AVAILABLE은 호스트 데이터로 버퍼를 채운 뒤에 지워진다. 이전에는 요청을 알릴 때 지웠다. 준비되지 않은 절반에 도착한 데이터는 버린다.
 - 동작 변경: 버퍼 제어 레지스터의 RESET_SEL(12번 비트)이 버퍼 선택을 buf0으로 되돌리고 비트가 지워진다.
 - 동작 변경: BUFF_CPU_SHOULD_HANDLE이 끝난 버퍼 번호를 돌려준다. 이전에는 항상 0이었다. 이중 버퍼에서 두 버퍼가 모두 끝나면 CPU가 BUFF_STATUS 비트를 지울 때 비트가 다시 켜진다.
-- 동작 변경: BUFF_STATUS를 올리는 빈도가 엔드포인트 제어의 INTERRUPT_PER_BUFF(29번 비트)와 INTERRUPT_PER_DOUBLE_BUFF(28번 비트)를 따른다. 둘 다 꺼져 있으면 올리지 않는다. EP0은 SIE_CTRL의 EP0_INT_1BUF·EP0_INT_2BUF를 따르고, EP0_DOUBLE_BUF이면 0x100과 0x140을 이중 버퍼로 쓴다. 이전에는 비트를 보지 않고 항상 올렸다.
+- 동작 변경: BUFF_STATUS를 올리는 빈도가 엔드포인트 제어의 INTERRUPT_PER_BUFF(29번 비트)와 INTERRUPT_PER_DOUBLE_BUFF(28번 비트)를 따른다. 둘 다 꺼져 있으면 올리지 않는다. EP0은 SIE_CTRL의 EP0_INT_1BUF·EP0_INT_2BUF를 따르고, EP0_DOUBLE_BUF이면 0x100과 0x140을 이중 버퍼로 쓴다. 이전에는 이중 버퍼 IN의 buf0을 빼고 항상 올렸다.
 - 동작 변경: LAST_BUFF가 켜진 버퍼를 보내거나 받으면 SIE_STATUS.TRANS_COMPLETE가 올라가고 INTR.TRANS_COMPLETE가 따라 켜진다.
 - 동작 변경: `USBCDC`가 컨트롤 읽기 전송(설정 디스크립터 요청)의 상태 단계를 끝낸다. 장치가 EP0 OUT(길이 0)을 요청하면 길이 0 패킷으로 답하고, 그 패킷이 전달된 뒤에 다음 SETUP을 보낸다. 이전에는 상태 단계를 끝내지 않고 데이터를 받자마자 다음 SETUP을 보냈다. 상태 단계의 EP0 OUT을 준비하지 않는 펌웨어는 열거가 멈춘다.
 - 추가: `RPUSBController.onEndpointReadDone(endpoint)` 콜백. `endpointReadDone`으로 예약한 데이터가 장치 엔드포인트에 전달된 뒤에 불린다.

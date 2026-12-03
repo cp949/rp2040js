@@ -26,27 +26,44 @@ const EP0_BUFFER_OFFSET = 0x100;
 
 /** DPRAM을 32비트 워드와 바이트 구간으로 읽고 쓰는 접근기 */
 export interface UsbEndpointDpram {
+  /** `offset`의 32비트 워드(리틀 엔디언) */
   readUint32(offset: number): number;
+
+  /** `offset`에 32비트 워드(리틀 엔디언) 쓰기 */
   writeUint32(offset: number, value: number): void;
+
+  /** `offset`부터 `length`바이트의 복사본 */
   slice(offset: number, length: number): Uint8Array;
+
+  /** `offset`부터 `data` 쓰기 */
   set(data: Uint8Array, offset: number): void;
 }
 
 /** 엔드포인트가 호스트 쪽으로 내보내는 동작 */
 export interface UsbEndpointHost {
-  /** OUT 버퍼가 준비됐다. 호스트가 보낼 길이의 상한을 알린다. */
+  /** OUT 버퍼가 준비됐을 때 호스트가 보낼 길이의 상한 알림 */
   startRead(endpoint: number, length: number): void;
-  /** IN 버퍼를 호스트에 전달하도록 예약한다. */
+
+  /** IN 버퍼의 호스트 전달 예약 */
   scheduleWrite(endpoint: number, buffer: Uint8Array): void;
-  /** 끝난 버퍼 `buffer`(0 또는 1)를 CPU가 처리하도록 BUFF_STATUS와 BUFF_CPU_SHOULD_HANDLE에 반영한다. */
+
+  /** 끝난 버퍼 `buffer`(0 또는 1)의 BUFF_STATUS와 BUFF_CPU_SHOULD_HANDLE 반영 */
   bufferDone(endpoint: number, out: boolean, buffer: number): void;
-  /** LAST_BUFF가 켜진 버퍼가 끝났다. SIE_STATUS.TRANS_COMPLETE를 올린다. */
+
+  /** LAST_BUFF가 켜진 버퍼의 완료 알림(SIE_STATUS.TRANS_COMPLETE 올리기) */
   transferComplete(): void;
+
   /** SIE_CTRL 값. EP0은 엔드포인트 제어 레지스터가 없어 여기서 버퍼 구성과 인터럽트 빈도를 받는다. */
   sieControl(): number;
+
+  /** 디버그 메시지 출력 */
   debug(message: string): void;
 }
 
+/**
+ * USB 장치 모드 엔드포인트 하나(번호 + 방향)의 버퍼 제어 레지스터 상태기계.
+ * 버퍼 선택, IN·OUT 전송 규칙, 끝난 버퍼 통지, 인터럽트 빈도를 데이터시트 §4.1.2.7~4.1.2.8을 따라 처리한다.
+ */
 export class UsbDeviceEndpoint {
   /** 다음 전송에 쓸 버퍼 번호. 이중 버퍼에서만 뒤집힌다(§4.1.2.7.4, 379쪽). */
   private select = 0;
@@ -163,7 +180,7 @@ export class UsbDeviceEndpoint {
 
   /**
    * OUT 토큰 처리(§4.1.2.8.3, 380쪽): 선택된 버퍼의 AVAILABLE이 켜져 있고 FULL이 꺼져 있을 때만 호스트에 데이터를 청한다.
-   * 호스트 쪽 응답은 비동기라서 응답이 올 때까지 같은 요청을 되풀이하지 않는다.
+   * 호스트 쪽 응답은 비동기다. 응답이 올 때까지 같은 요청을 되풀이하지 않는다.
    */
   private armRead() {
     const half = this.selectedHalf();
