@@ -1077,7 +1077,7 @@ describe('RPI2C: TX abort의 FIFO와 IC_TX_ABRT_SOURCE', () => {
     rp2040.writeUint32(IC_ENABLE, 1);
     rp2040.writeUint32(IC_DATA_CMD, CMD_READ | CMD_STOP);
     expect(rp2040.readUint32(IC_RXFLR)).toBe(1);
-    expect(rp2040.readUint32(IC_DATA_CMD) & 0xff).toBe(0x42);
+    expect(rp2040.readUint32(IC_DATA_CMD)).toBe(0x42 | (1 << 11)); // 읽기의 첫 바이트는 FIRST_DATA_BYTE(비트 11)가 선다
   });
 
   // 표 492는 읽기값을 쓰지 않는다. pico-sdk 2.0 이전 i2c_read_blocking_internal()은
@@ -1566,5 +1566,232 @@ describe('RPI2C: IC_ACK_GENERAL_CALL·IC_CLR_RESTART_DET (표 497·511)', () => 
     rp2040.i2c[0].interrupts.set(R_RESTART_DET);
     rp2040.writeUint32(IC_CLR_RESTART_DET, 0xffffffff);
     expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_RESTART_DET).toBe(R_RESTART_DET);
+  });
+});
+
+// 표 477 IC_DATA_CMD: FIRST_DATA_BYTE(비트 11), RESTART(비트 10), IC_CON.IC_RESTART_EN(표 474)
+describe('RPI2C: RESTART와 FIRST_DATA_BYTE', () => {
+  const CON_RESTART_EN = 1 << 5;
+  const CON_10BIT_MASTER = 1 << 4;
+  const CON_RX_FIFO_FULL_HLD_CTRL = 1 << 9;
+  const TAR_SPECIAL = 1 << 11;
+  const TAR_GC_OR_START = 1 << 10;
+  const ABRT_10B_RD_NORSTRT = 1 << 10;
+  const ABRT_SBYTE_NORSTRT = 1 << 9;
+  const FIRST_DATA_BYTE = 1 << 11;
+  const IC_TAR_ADDRESS = I2C0_BASE + 0x04;
+  const IC_TX_ABRT_SOURCE_ADDRESS = I2C0_BASE + 0x80;
+  const IC_CLR_TX_ABRT_ADDRESS = I2C0_BASE + 0x54;
+  const IC_RXFLR_ADDRESS = I2C0_BASE + 0x78;
+  const R_TX_ABRT = 1 << 6;
+
+  /** 버스 사건을 순서대로 기록하는 I2C0. 주소와 쓰기에 ACK하고 읽기마다 0x42를 돌려준다. */
+  function createBus() {
+    const rp2040 = new RP2040(new MockClock());
+    const i2c = rp2040.i2c[0];
+    const events: string[] = [];
+    i2c.onStart = (repeated) => {
+      events.push(repeated ? 'RESTART' : 'START');
+      i2c.completeStart();
+    };
+    i2c.onConnect = (address, mode) => {
+      events.push(`connect ${address} ${mode === 0 ? 'W' : 'R'}`);
+      i2c.completeConnect(true);
+    };
+    i2c.onWriteByte = (value) => {
+      events.push(`write ${value}`);
+      i2c.completeWrite(true);
+    };
+    i2c.onReadByte = () => {
+      events.push('read');
+      i2c.completeRead(0x42);
+    };
+    i2c.onStop = () => {
+      events.push('STOP');
+      i2c.completeStop();
+    };
+    return { rp2040, events };
+  }
+
+  function enable(rp2040: RP2040, control = 0x65) {
+    rp2040.writeUint32(IC_CON, control);
+    rp2040.writeUint32(IC_ENABLE, 1);
+  }
+
+  it('읽기의 첫 바이트에만 FIRST_DATA_BYTE(비트 11)가 서고 비트 10은 서지 않는다', () => {
+    const { rp2040 } = createBus();
+    enable(rp2040);
+    rp2040.writeUint32(IC_DATA_CMD, CMD_READ);
+    rp2040.writeUint32(IC_DATA_CMD, CMD_READ | CMD_STOP);
+    expect(rp2040.readUint32(IC_DATA_CMD)).toBe(0x42 | FIRST_DATA_BYTE);
+    expect(rp2040.readUint32(IC_DATA_CMD)).toBe(0x42);
+  });
+
+  it('방향이 바뀌면 RESTART 비트가 없어도 RESTART를 보내고 연결을 새로 한다', () => {
+    const { rp2040, events } = createBus();
+    enable(rp2040);
+    rp2040.writeUint32(IC_DATA_CMD, 0x11);
+    rp2040.writeUint32(IC_DATA_CMD, CMD_READ | CMD_STOP);
+    expect(events).toEqual([
+      'START',
+      'connect 85 W',
+      'write 17',
+      'RESTART',
+      'connect 85 R',
+      'read',
+      'STOP',
+    ]);
+  });
+
+  it('방향이 같아도 RESTART 비트가 켜져 있으면 RESTART를 보낸다', () => {
+    const { rp2040, events } = createBus();
+    enable(rp2040);
+    rp2040.writeUint32(IC_DATA_CMD, 0x11);
+    rp2040.writeUint32(IC_DATA_CMD, 0x22 | CMD_RESTART | CMD_STOP);
+    expect(events).toEqual([
+      'START',
+      'connect 85 W',
+      'write 17',
+      'RESTART',
+      'connect 85 W',
+      'write 34',
+      'STOP',
+    ]);
+  });
+
+  it('방향이 같고 RESTART 비트가 없으면 같은 전송을 이어 간다', () => {
+    const { rp2040, events } = createBus();
+    enable(rp2040);
+    rp2040.writeUint32(IC_DATA_CMD, 0x11);
+    rp2040.writeUint32(IC_DATA_CMD, 0x22 | CMD_STOP);
+    expect(events).toEqual(['START', 'connect 85 W', 'write 17', 'write 34', 'STOP']);
+  });
+
+  it('첫 명령의 RESTART 비트는 반복 시작이 아니라 START 한 번이다', () => {
+    const { rp2040, events } = createBus();
+    enable(rp2040);
+    rp2040.writeUint32(IC_DATA_CMD, 0x11 | CMD_RESTART | CMD_STOP);
+    expect(events).toEqual(['START', 'connect 85 W', 'write 17', 'STOP']);
+  });
+
+  it('IC_RESTART_EN=0이면 방향이 바뀔 때 RESTART 대신 STOP과 START를 보낸다', () => {
+    const { rp2040, events } = createBus();
+    enable(rp2040, 0x65 & ~CON_RESTART_EN);
+    rp2040.writeUint32(IC_DATA_CMD, 0x11);
+    rp2040.writeUint32(IC_DATA_CMD, CMD_READ | CMD_STOP);
+    expect(events).toEqual([
+      'START',
+      'connect 85 W',
+      'write 17',
+      'STOP',
+      'START',
+      'connect 85 R',
+      'read',
+      'STOP',
+    ]);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_STOP_DET).toBe(R_STOP_DET);
+  });
+
+  it('IC_RESTART_EN=0이면 RESTART 비트가 켜진 명령 앞에서도 STOP과 START를 보낸다', () => {
+    const { rp2040, events } = createBus();
+    enable(rp2040, 0x65 & ~CON_RESTART_EN);
+    rp2040.writeUint32(IC_DATA_CMD, 0x11);
+    rp2040.writeUint32(IC_DATA_CMD, 0x22 | CMD_RESTART | CMD_STOP);
+    expect(events).toEqual([
+      'START',
+      'connect 85 W',
+      'write 17',
+      'STOP',
+      'START',
+      'connect 85 W',
+      'write 34',
+      'STOP',
+    ]);
+  });
+
+  it('IC_RESTART_EN=0이면 START BYTE는 ABRT_SBYTE_NORSTRT로 abort하고 원인을 고치기 전에는 지워지지 않는다', () => {
+    const { rp2040, events } = createBus();
+    rp2040.writeUint32(IC_TAR_ADDRESS, TAR_SPECIAL | TAR_GC_OR_START | 0x20);
+    enable(rp2040, 0x65 & ~CON_RESTART_EN);
+    rp2040.writeUint32(IC_DATA_CMD, 0x11 | CMD_STOP);
+    expect(events).toEqual(['START', 'STOP']);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_ABRT).toBe(R_TX_ABRT);
+    expect(rp2040.readUint32(IC_TX_ABRT_SOURCE_ADDRESS) & ABRT_SBYTE_NORSTRT).toBe(
+      ABRT_SBYTE_NORSTRT,
+    );
+    rp2040.readUint32(IC_CLR_TX_ABRT_ADDRESS);
+    expect(rp2040.readUint32(IC_TX_ABRT_SOURCE_ADDRESS) & ABRT_SBYTE_NORSTRT).toBe(
+      ABRT_SBYTE_NORSTRT,
+    );
+    rp2040.writeUint32(IC_ENABLE, 0);
+    rp2040.writeUint32(IC_CON, 0x65); // IC_RESTART_EN=1로 원인을 고친다
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.readUint32(IC_CLR_TX_ABRT_ADDRESS);
+    expect(rp2040.readUint32(IC_TX_ABRT_SOURCE_ADDRESS) & ABRT_SBYTE_NORSTRT).toBe(0);
+  });
+
+  it('IC_RESTART_EN=1이면 START BYTE를 abort하지 않는다', () => {
+    const { rp2040 } = createBus();
+    rp2040.writeUint32(IC_TAR_ADDRESS, TAR_SPECIAL | TAR_GC_OR_START | 0x20);
+    enable(rp2040);
+    rp2040.writeUint32(IC_DATA_CMD, 0x11 | CMD_STOP);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_ABRT).toBe(0);
+  });
+
+  it('IC_RESTART_EN=0이면 10비트 주소 읽기는 ABRT_10B_RD_NORSTRT로 abort한다', () => {
+    const { rp2040, events } = createBus();
+    enable(rp2040, (0x65 & ~CON_RESTART_EN) | CON_10BIT_MASTER);
+    rp2040.writeUint32(IC_DATA_CMD, CMD_READ | CMD_STOP);
+    expect(events).toEqual(['START', 'STOP']);
+    expect(rp2040.readUint32(IC_TX_ABRT_SOURCE_ADDRESS) & ABRT_10B_RD_NORSTRT).toBe(
+      ABRT_10B_RD_NORSTRT,
+    );
+  });
+
+  it('IC_RESTART_EN=0이어도 10비트 주소 쓰기는 abort하지 않는다', () => {
+    const { rp2040 } = createBus();
+    enable(rp2040, (0x65 & ~CON_RESTART_EN) | CON_10BIT_MASTER);
+    rp2040.writeUint32(IC_DATA_CMD, 0x11 | CMD_STOP);
+    expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_ABRT).toBe(0);
+  });
+
+  // 표 474 RX_FIFO_FULL_HLD_CTRL: 1이면 RX FIFO가 가득 찼을 때 버스를 붙잡고 넘치지 않는다
+  describe('RX_FIFO_FULL_HLD_CTRL', () => {
+    function fill(rp2040: RP2040, count: number) {
+      for (let i = 0; i < count; i++) {
+        rp2040.writeUint32(IC_DATA_CMD, CMD_READ | (i === count - 1 ? CMD_STOP : 0));
+      }
+    }
+
+    it('0이면 RX FIFO가 가득 찬 뒤 받은 바이트는 RX_OVER로 버린다', () => {
+      const { rp2040 } = createBus();
+      enable(rp2040);
+      fill(rp2040, 17);
+      expect(rp2040.readUint32(IC_RXFLR_ADDRESS)).toBe(16);
+      expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_RX_OVER).toBe(R_RX_OVER);
+    });
+
+    it('1이면 RX FIFO가 가득 차면 읽기를 멈추고 RX_OVER를 세우지 않는다', () => {
+      const { rp2040, events } = createBus();
+      enable(rp2040, 0x65 | CON_RX_FIFO_FULL_HLD_CTRL);
+      fill(rp2040, 17);
+      expect(rp2040.readUint32(IC_RXFLR_ADDRESS)).toBe(16);
+      expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_RX_OVER).toBe(0);
+      expect(events).not.toContain('STOP');
+    });
+
+    it('1이면 CPU가 RX FIFO를 읽을 때 멈춘 바이트가 들어가고 전송을 마친다', () => {
+      const { rp2040, events } = createBus();
+      enable(rp2040, 0x65 | CON_RX_FIFO_FULL_HLD_CTRL);
+      fill(rp2040, 17);
+      expect(rp2040.readUint32(IC_DATA_CMD)).toBe(0x42 | FIRST_DATA_BYTE);
+      expect(rp2040.readUint32(IC_RXFLR_ADDRESS)).toBe(16);
+      expect(events).toContain('STOP');
+      expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_RX_OVER).toBe(0);
+      for (let i = 0; i < 16; i++) {
+        expect(rp2040.readUint32(IC_DATA_CMD)).toBe(0x42);
+      }
+      expect(rp2040.readUint32(IC_RXFLR_ADDRESS)).toBe(0);
+    });
   });
 });
