@@ -247,7 +247,7 @@ export class RP2040 {
   private readonly sysCfg = new RP2040SysCfg(this, 'SYSCFG');
   private readonly resets = new RPReset(this, 'RESETS_BASE');
   private readonly psm = new RPPSM(this, 'PSM_BASE');
-  private readonly ioBank0 = new RPIO(this, 'IO_BANK0_BASE');
+  readonly ioBank0 = new RPIO(this, 'IO_BANK0_BASE');
   private readonly padsBank0 = new RPPADS(this, 'PADS_BANK0_BASE', 'bank0');
   private readonly xosc = new RPXOSC(this, 'XOSC_BASE');
   private readonly busCtrl = new RPBUSCTRL(this, 'BUSCTRL_BASE');
@@ -514,28 +514,6 @@ export class RP2040 {
   setInterrupt(irq: number, value: boolean) {
     this.cores[0].nvic.setLine(irq, value);
     this.cores[1].nvic.setLine(irq, value);
-  }
-
-  /** IRQ 13(IO_BANK0)은 코어별 신호다. core0은 `PROC0_INTS`, core1은 `PROC1_INTS`를 본다(§2.19.3). */
-  /**
-   * 핀의 INTR 비트 `changed`가 바뀌었다. 두 코어 중 하나라도 켠(INTE) 비트일 때만 IRQ 13 라인을 다시 계산한다.
-   * INTF·IRQOVER는 상태와 무관하므로 볼 필요가 없다. 토글마다 30핀을 훑으면 GPIO가 많은 펌웨어가 느려진다.
-   */
-  gpioIrqStatusChanged(pin: GPIOPin, changed: number) {
-    if (changed & (pin.irqEnableMask | this.ioBank0.proc1EnableOf(pin.index))) {
-      this.updateIOInterrupt();
-    }
-  }
-
-  updateIOInterrupt() {
-    let interruptValue = false;
-    for (const pin of this.gpio) {
-      if (pin.irqValue) {
-        interruptValue = true;
-      }
-    }
-    this.cores[0].nvic.setLine(IRQ.IO_BANK0, interruptValue);
-    this.cores[1].nvic.setLine(IRQ.IO_BANK0, this.ioBank0.proc1Interrupt);
   }
 
   /**

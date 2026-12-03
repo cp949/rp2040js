@@ -12,6 +12,7 @@ const IO_BANK0_BASE = 0x40014000;
 const RESETS_RESET = 0x4000c000;
 const RESETS_ALL_BLOCKS = 0x1ffffff;
 const INTR0 = IO_BANK0_BASE + 0xf0;
+const PROC1_INTE0 = 0x130;
 const SIO_GPIO_IN = 0xd0000004;
 const SIO_GPIO_OUT = 0xd0000010;
 const SIO_GPIO_OE = 0xd0000020;
@@ -50,6 +51,15 @@ function setFunction(rp2040: RP2040, pin: number, funcsel: number) {
 
 function readIn(rp2040: RP2040, pin: number) {
   return !!(rp2040.readUint32(SIO_GPIO_IN) & (1 << pin));
+}
+
+const IRQ_IO_BANK0 = 13;
+
+// NVIC pending은 래치라 라인이 내려가도 남는다. 그래서 IRQ 13 라인 레벨은 NVIC의 setLine 호출로 본다.
+// 호출 하나는 라인을 한 번 다시 계산했다는 뜻이다.
+function irq13Levels(rp2040: RP2040, core: 0 | 1) {
+  const setLine = vi.spyOn(rp2040.cores[core].nvic, 'setLine');
+  return () => setLine.mock.calls.filter(([irq]) => irq === IRQ_IO_BANK0).map(([, value]) => value);
 }
 
 function readIntr(rp2040: RP2040, pin: number) {
@@ -338,11 +348,34 @@ describe('GPIO 인터럽트 라인 갱신', () => {
   it('두 코어의 INTE가 모두 0이면 출력을 토글해도 IO 인터럽트 라인을 다시 계산하지 않는다', () => {
     const rp2040 = new RP2040(new MockClock());
     driveFromSio(rp2040, 5, false);
-    const update = vi.spyOn(rp2040, 'updateIOInterrupt');
+    const levels = irq13Levels(rp2040, 0);
     rp2040.writeUint32(SIO_GPIO_OUT, 1 << 5);
     rp2040.writeUint32(SIO_GPIO_OUT, 0);
     expect(readIntr(rp2040, 5) & LEVEL_LOW).toBe(LEVEL_LOW);
-    expect(update).not.toHaveBeenCalled();
+    expect(levels()).toEqual([]);
+  });
+
+  it('core0 INTE가 켠 INTR 비트가 바뀌면 core0 IRQ 13 라인이 바로 오른다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    driveFromSio(rp2040, 5, false);
+    rp2040.gpio[5].writeIrqEnable(LEVEL_HIGH);
+    const levels = irq13Levels(rp2040, 0);
+    rp2040.writeUint32(SIO_GPIO_OUT, 1 << 5);
+    expect(levels().at(-1)).toBe(true);
+    rp2040.writeUint32(SIO_GPIO_OUT, 0);
+    expect(levels().at(-1)).toBe(false);
+  });
+
+  it('core1 INTE만 켠 INTR 비트가 바뀌어도 core1 IRQ 13 라인이 바로 오른다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    driveFromSio(rp2040, 5, false);
+    rp2040.writeUint32(IO_BANK0_BASE + PROC1_INTE0, 0);
+    rp2040.writeUint32(IO_BANK0_BASE + PROC1_INTE0, LEVEL_HIGH << 20);
+    const levels = irq13Levels(rp2040, 1);
+    rp2040.writeUint32(SIO_GPIO_OUT, 1 << 5);
+    expect(levels().at(-1)).toBe(true);
+    rp2040.writeUint32(SIO_GPIO_OUT, 0);
+    expect(levels().at(-1)).toBe(false);
   });
 });
 
@@ -571,13 +604,18 @@ describe('GPIO 핀 인터럽트 니블', () => {
 
   it('INTE·INTF 값이 바뀔 때만 IRQ 13 라인을 다시 계산한다', () => {
     const rp2040 = new RP2040(new MockClock());
-    const update = vi.spyOn(rp2040, 'updateIOInterrupt');
+    const levels = irq13Levels(rp2040, 0);
     const pin = rp2040.gpio[3];
-    pin.writeIrqEnable(0b0100);
-    pin.writeIrqEnable(0b0100);
-    pin.writeIrqForce(0b0010);
-    pin.writeIrqForce(0b0010);
-    expect(update).toHaveBeenCalledTimes(2);
+    // 리셋 직후 GPIO3의 LEVEL_LOW가 서 있다. INTE를 켜면 라인이 오르고 끄면 내려간다.
+    pin.writeIrqEnable(0b0001);
+    pin.writeIrqEnable(0b0001);
+    expect(levels()).toEqual([true]);
+    pin.writeIrqEnable(0);
+    pin.writeIrqEnable(0);
+    expect(levels()).toEqual([true, false]);
+    pin.writeIrqForce(0b0001);
+    pin.writeIrqForce(0b0001);
+    expect(levels()).toEqual([true, false, true]);
   });
 
   it('리셋은 INTE·INTF를 지운다', () => {
@@ -595,8 +633,6 @@ describe('GPIO 핀 인터럽트 니블', () => {
   const IRQOVER_INVERT = 1;
   const IRQOVER_LOW = 2;
   const IRQOVER_HIGH = 3;
-  const PROC1_INTE0 = 0x130;
-  const IRQ_IO_BANK0 = 13;
   const STATUS_IRQTOPROC = 1 << 26;
   const STATUS_IRQFROMPAD = 1 << 24;
 
@@ -648,13 +684,6 @@ describe('GPIO 핀 인터럽트 니블', () => {
     expect(pin.status & STATUS_IRQTOPROC).toBe(0);
   });
 
-  // NVIC pending은 래치라 라인이 내려가도 남는다. 그래서 라인 레벨은 setLine 호출로 본다.
-  function irq13Levels(rp2040: RP2040, core: 0 | 1) {
-    const setLine = vi.spyOn(rp2040.cores[core].nvic, 'setLine');
-    return () =>
-      setLine.mock.calls.filter(([irq]) => irq === IRQ_IO_BANK0).map(([, value]) => value);
-  }
-
   // IRQOVER와 PROC1_INTE0를 쓴 뒤 core1 IRQ 13 라인의 마지막 레벨을 읽는다.
   function core1Irq13Level(mode: number, proc1Enable: number) {
     const rp2040 = new RP2040(new MockClock());
@@ -694,9 +723,9 @@ describe('GPIO 핀 인터럽트 니블', () => {
   it('IRQOVER가 그대로인 CTRL 쓰기는 IRQ 13 라인을 다시 계산하지 않는다', () => {
     const rp2040 = new RP2040(new MockClock());
     const pin = rp2040.gpio[3];
-    const update = vi.spyOn(rp2040, 'updateIOInterrupt');
+    const levels = irq13Levels(rp2040, 0);
     pin.writeCtrl(pin.ctrl);
     pin.writeCtrl((pin.ctrl & ~0x1f) | 5);
-    expect(update).not.toHaveBeenCalled();
+    expect(levels()).toEqual([]);
   });
 });

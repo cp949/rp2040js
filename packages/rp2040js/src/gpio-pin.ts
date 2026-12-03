@@ -109,7 +109,7 @@ export class GPIOPin {
     const value = nibble & 0xf;
     if (this.irqEnable !== value) {
       this.irqEnable = value;
-      this.rp2040.updateIOInterrupt();
+      this.rp2040.ioBank0.updateIrqLines();
     }
   }
 
@@ -118,7 +118,7 @@ export class GPIOPin {
     const value = nibble & 0xf;
     if (this.irqForce !== value) {
       this.irqForce = value;
-      this.rp2040.updateIOInterrupt();
+      this.rp2040.ioBank0.updateIrqLines();
     }
   }
 
@@ -284,7 +284,7 @@ export class GPIOPin {
     }
     this.irqInputLevel = level;
     if (this.irqRaw !== prevIrqStatus) {
-      this.rp2040.gpioIrqStatusChanged(this, this.irqRaw ^ prevIrqStatus);
+      this.rp2040.ioBank0.pinIrqStatusChanged(this, this.irqRaw ^ prevIrqStatus);
     }
     // dormant 중에는 입력 변화가 칩을 깨울 수 있다(§2.11.3).
     if (this.rp2040.core.dormant) {
@@ -347,7 +347,7 @@ export class GPIOPin {
     this.checkForUpdates();
     // IRQOVER는 INTS 적용 뒤의 IRQ 13 값을 바꾼다(표 285 IRQTOPROC). 바뀐 쓰기에서만 라인을 다시 계산한다.
     if (this.irqOverride !== prevIrqOverride) {
-      this.rp2040.updateIOInterrupt();
+      this.rp2040.ioBank0.updateIrqLines();
     }
     if (value !== prevCtrl && (wasPwm || this.functionSelect === FUNCTION_PWM)) {
       this.rp2040.pwm.gpioOnInput(this.index);
@@ -388,11 +388,11 @@ export class GPIOPin {
   updateIRQValue(value: number) {
     if (value & IRQ_EDGE_LOW && this.irqRaw & IRQ_EDGE_LOW) {
       this.irqRaw &= ~IRQ_EDGE_LOW;
-      this.rp2040.updateIOInterrupt();
+      this.rp2040.ioBank0.updateIrqLines();
     }
     if (value & IRQ_EDGE_HIGH && this.irqRaw & IRQ_EDGE_HIGH) {
       this.irqRaw &= ~IRQ_EDGE_HIGH;
-      this.rp2040.updateIOInterrupt();
+      this.rp2040.ioBank0.updateIrqLines();
     }
   }
 

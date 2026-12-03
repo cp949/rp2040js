@@ -1,4 +1,5 @@
 import { GPIOPin } from '../gpio-pin.js';
+import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { GPIO_PAD_RESET } from './pads.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
@@ -60,22 +61,42 @@ export class RPIO extends BasePeripheral implements Peripheral {
     for (const pin of this.rp2040.gpio) {
       pin.reset(resetPads ? GPIO_PAD_RESET : pin.padValue);
     }
-    this.rp2040.updateIOInterrupt();
+    this.updateIrqLines();
+  }
+
+  /**
+   * IRQ 13(IO_BANK0) 라인을 두 코어의 NVIC에 다시 보낸다. IRQ 13은 코어별 신호다.
+   * core0은 `PROC0_INTS`, core1은 `PROC1_INTS`를 본다(§2.19.3). 핀 30개를 모두 훑는다.
+   */
+  updateIrqLines() {
+    let core0Line = false;
+    for (const pin of this.rp2040.gpio) {
+      if (pin.irqValue) {
+        core0Line = true;
+      }
+    }
+    this.rp2040.cores[0].nvic.setLine(IRQ.IO_BANK0, core0Line);
+    this.rp2040.cores[1].nvic.setLine(IRQ.IO_BANK0, this.proc1Interrupt);
+  }
+
+  /**
+   * 핀의 INTR 비트 `changed`가 바뀌었다. 두 코어 중 하나라도 켠(INTE) 비트일 때만 IRQ 13 라인을 다시 계산한다.
+   * INTF·IRQOVER는 상태와 무관하므로 볼 필요가 없다. 토글마다 30핀을 훑으면 GPIO가 많은 펌웨어가 느려진다.
+   */
+  pinIrqStatusChanged(pin: GPIOPin, changed: number) {
+    if (changed & (pin.irqEnableMask | this.proc1Enable[pin.index])) {
+      this.updateIrqLines();
+    }
   }
 
   /** core1 NVIC로 가는 IRQ 13 레벨. `PROC1_INTS` 중 하나라도 켜지면 true다(CTRL.IRQOVER 적용 뒤). */
-  get proc1Interrupt() {
+  private get proc1Interrupt() {
     for (const pin of this.rp2040.gpio) {
       if (pin.applyIrqOverride(this.proc1Status(pin) !== 0)) {
         return true;
       }
     }
     return false;
-  }
-
-  /** 핀의 PROC1_INTE 니블. 핀 상태가 바뀔 때 인터럽트 라인을 다시 계산할지 정하는 데 쓴다. */
-  proc1EnableOf(index: number) {
-    return this.proc1Enable[index];
   }
 
   private proc1Status(pin: GPIOPin) {
@@ -199,7 +220,7 @@ export class RPIO extends BasePeripheral implements Peripheral {
             target[pin.index] = (value >> (index * 4)) & 0xf;
           }
         }
-        this.rp2040.updateIOInterrupt();
+        this.updateIrqLines();
       }
       return;
     }

@@ -9,7 +9,7 @@
 | 예외 상태와 선택 규칙               | `Nvic`. IRQ 32개와 시스템 예외(NMI, SVCall, PendSV, SysTick)의 pending, IRQ의 enable·active, 우선순위, 라인 레벨, NMI 마스크를 가진다. |
 | 실행 우선순위, 진입·반환, 대기 해제 | `CortexM0Core`. IPSR, PRIMASK, 스택 프레임, WFI·WFE, SEVONPEND는 코어에 남는다.                                                        |
 | 레지스터 창                         | `RPPPB`. ISER·ICER·ISPR·ICPR·IPR·ICSR·SHPR2·SHPR3 접근을 `Nvic` 메서드로 옮긴다. 필드를 직접 쓰지 않는다.                              |
-| IRQ 라인 입력                       | `RP2040.setInterrupt()`와 `updateIOInterrupt()`가 두 코어의 `nvic.setLine()`을 부른다.                                                 |
+| IRQ 라인 입력                       | `RP2040.setInterrupt()`와 `RPIO.updateIrqLines()`(IRQ 13)가 두 코어의 `nvic.setLine()`을 부른다.                                       |
 | NMI 마스크 입력                     | SYSCFG가 `core.nvic.nmiMask`를 쓴다.                                                                                                   |
 
 `Nvic`은 코어를 import하지 않는다. 상태가 바뀌면 생성자로 받은 `onChange(newlyPending)`를 부르고, 코어는 이 함수에 `exceptionStateChanged()`를 연결한다.
