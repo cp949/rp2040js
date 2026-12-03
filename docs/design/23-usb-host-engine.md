@@ -50,7 +50,7 @@ STALL 인터럽트(`SIE_STATUS.STALL_REC` → `INTR.STALL`)는 `ack`·`nak`·`st
 ## SOF와 인터럽트 엔드포인트
 
 - `setSofEnabled(true)`는 1ms 뒤 SOF를 예약한다. SOF마다 프레임 번호(11비트)를 올리고 `sof`를 알리며 인터럽트 엔드포인트를 폴링한 뒤 다음 SOF를 예약한다.
-- 현재 동작: `setSofEnabled(false)`는 이미 예약된 SOF 하나를 취소하지 않는다. 끈 뒤 프레임이 한 번 더 오르고 멈춘다. 시험(`usb-host.spec.ts`)이 이 동작을 고정한다.
+- `setSofEnabled(false)`는 예약된 SOF를 취소한다. 끈 뒤에는 프레임 번호가 더 오르지 않는다. 껐다 켜면 켠 시점부터 1ms 뒤에 다시 시작하고 SOF 알람은 하나뿐이다. 시험(`usb-host.spec.ts`)이 이를 고정한다.
 - 폴링 대상: INT_EP_CTRL의 비트 i+1이 켜져 있고, ADDR_ENDP(i+1)의 장치 주소가 붙은 장치의 주소와 같으며, 방향이 IN이고, 프레임 번호가 주기(엔드포인트 제어의 주기 필드 + 1)의 배수이며, 버퍼 제어에 AVAILABLE이 있는 엔드포인트이다. 주기는 SOF 프레임 단위이고 엔드포인트별 카운터는 없다(단순화).
 - ACK에 데이터가 있으면 엔드포인트 제어의 15:6 비트 주소에 쓰고 버퍼 제어에 FULL·길이를 반영하며 `buffer`(비트 (i+1)*2)를 알린다. NAK·STALL·데이터 없는 ACK이면 아무것도 바꾸지 않고 다음 SOF에 다시 묻는다. STALL_REC도 올리지 않는다. OUT 방향 인터럽트 엔드포인트는 폴링하지 않는다.
 

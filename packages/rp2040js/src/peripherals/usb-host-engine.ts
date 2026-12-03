@@ -120,7 +120,7 @@ export class UsbHostEngine {
     this.expectingStatusPhase = false;
   }
 
-  /** SIE_CTRL.SOF_EN이 바뀐 값을 알린다. 켤 때 SOF를 예약한다. 끌 때 이미 예약된 SOF 하나는 취소하지 않는다. */
+  /** SIE_CTRL.SOF_EN이 바뀐 값을 알린다. 켤 때 SOF를 예약한다. 끌 때 예약된 SOF를 취소한다. */
   setSofEnabled(enabled: boolean) {
     if (enabled && !this.sofEnabled) {
       this.sofEnabled = true;
@@ -128,6 +128,7 @@ export class UsbHostEngine {
       this.port.debug('SOF generation enabled');
     } else if (!enabled && this.sofEnabled) {
       this.sofEnabled = false;
+      this.sofAlarm.cancel();
       this.port.debug('SOF generation disabled');
     }
   }

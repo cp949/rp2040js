@@ -313,14 +313,27 @@ describe('RPUSBController: 호스트 SOF', () => {
     expect(host.rp2040.readUint32(SOF_RD)).toBe(3);
   });
 
-  // 현재 동작을 고정한다. 끄는 순간 이미 예약된 SOF 하나는 취소하지 않아 한 번 더 오른 뒤 멈춘다.
-  it('SOF_EN을 끄면 이미 예약된 SOF 하나만 더 오르고 멈춘다', () => {
+  it('SOF_EN을 끄면 예약된 SOF가 취소되어 프레임 번호가 더 오르지 않는다', () => {
     const host = createHost();
     host.rp2040.writeUint32(SIE_CTRL, SIE_CTRL_SOF_EN);
     host.clock.advance(SOF_US);
     host.rp2040.writeUint32(SIE_CTRL, 0);
     host.clock.advance(SOF_US * 5);
-    expect(host.rp2040.readUint32(SOF_RD)).toBe(2);
+    expect(host.rp2040.readUint32(SOF_RD)).toBe(1);
+  });
+
+  it('SOF_EN을 껐다 다시 켜면 켠 시점부터 1ms 간격으로 오르고 SOF가 둘로 늘지 않는다', () => {
+    const host = createHost();
+    host.rp2040.writeUint32(SIE_CTRL, SIE_CTRL_SOF_EN);
+    host.clock.advance(SOF_US / 2);
+    host.rp2040.writeUint32(SIE_CTRL, 0);
+    host.rp2040.writeUint32(SIE_CTRL, SIE_CTRL_SOF_EN);
+    host.clock.advance(SOF_US - 1);
+    expect(host.rp2040.readUint32(SOF_RD)).toBe(0);
+    host.clock.advance(1);
+    expect(host.rp2040.readUint32(SOF_RD)).toBe(1);
+    host.clock.advance(SOF_US * 2);
+    expect(host.rp2040.readUint32(SOF_RD)).toBe(3);
   });
 
   it('SOF_EN이 켜진 채 같은 값을 다시 써도 SOF 예약을 늘리지 않는다', () => {
@@ -435,6 +448,8 @@ describe('RPUSBController: 호스트 인터럽트 엔드포인트 폴링', () =>
     const host = createHost({ dataIn: { status: 'nak' } });
     configure(host, { devAddr: 9 });
     host.sendSetup(SET_ADDRESS(9));
+    // sendSetup이 쓰는 SIE_CTRL에는 SOF_EN이 없어 SOF가 꺼진다. 다시 켠다.
+    host.rp2040.writeUint32(SIE_CTRL, SIE_CTRL_SOF_EN);
     host.clock.advance(SOF_US);
     expect(host.calls.dataIn).toEqual([0x81]);
   });
