@@ -1273,6 +1273,20 @@ describe('RPI2C: 주소 단계(7-bit 마스크·General Call·START BYTE)', () =
     expect(source & ABRT_7B_ADDR_NOACK).toBe(0);
   });
 
+  // 읽기 전송의 방향이 General Call 쓰기로 넘어오면 RESTART 없이 이어 써야 한다
+  it('읽기 전송 뒤 General Call 쓰기 2바이트에 RESTART를 보내지 않는다', () => {
+    const { rp2040, events } = createBus();
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_DATA_CMD, CMD_READ | CMD_STOP);
+    rp2040.writeUint32(IC_ENABLE, 0);
+    events.length = 0;
+    rp2040.writeUint32(IC_TAR, IC_TAR_SPECIAL);
+    rp2040.writeUint32(IC_ENABLE, 1);
+    rp2040.writeUint32(IC_DATA_CMD, 0x12);
+    rp2040.writeUint32(IC_DATA_CMD, 0x34 | CMD_STOP);
+    expect(events).toEqual(['connect 0 w', 'write 12', 'write 34', 'stop']);
+  });
+
   // 표 503 ABRT_GCALL_READ: General Call을 보낸 뒤 이어지는 바이트를 읽기로 프로그램하면 abort한다
   it('General Call 뒤 읽기 명령은 읽지 않고 ABRT_GCALL_READ로 abort하며 STOP을 낸다', () => {
     const { rp2040, events } = createBus();
@@ -1791,6 +1805,33 @@ describe('RPI2C: RESTART와 FIRST_DATA_BYTE', () => {
       for (let i = 0; i < 16; i++) {
         expect(rp2040.readUint32(IC_DATA_CMD)).toBe(0x42);
       }
+      expect(rp2040.readUint32(IC_RXFLR_ADDRESS)).toBe(0);
+    });
+
+    // 붙잡은 바이트가 CPU가 읽기를 기다리므로, 읽기 없이 끝내는 두 경로가 컨트롤러를 멈추면 안 된다
+    it('붙잡은 채 IC_ENABLE=0으로 끄면 전송을 STOP으로 끝내고 다시 켠 뒤 새 전송을 보낸다', () => {
+      const { rp2040, events } = createBus();
+      enable(rp2040, 0x65 | CON_RX_FIFO_FULL_HLD_CTRL);
+      fill(rp2040, 17);
+      expect(events).not.toContain('STOP');
+      rp2040.writeUint32(IC_ENABLE, 0);
+      expect(events.filter((event) => event === 'STOP')).toHaveLength(1);
+      events.length = 0;
+      rp2040.writeUint32(IC_ENABLE, 1);
+      rp2040.writeUint32(IC_DATA_CMD, 0x11 | CMD_STOP);
+      expect(events).toEqual(['START', 'connect 85 W', 'write 17', 'STOP']);
+    });
+
+    it('붙잡은 채 IC_ENABLE=3(ABORT)을 쓰면 붙잡은 바이트를 버리고 STOP을 내며 ABORT가 0이 된다', () => {
+      const { rp2040, events } = createBus();
+      enable(rp2040, 0x65 | CON_RX_FIFO_FULL_HLD_CTRL);
+      fill(rp2040, 17);
+      rp2040.writeUint32(IC_ENABLE, 3);
+      expect(events.filter((event) => event === 'STOP')).toHaveLength(1);
+      expect(rp2040.readUint32(IC_ENABLE) & 2).toBe(0);
+      expect(rp2040.readUint32(IC_RAW_INTR_STAT) & R_TX_ABRT).toBe(R_TX_ABRT);
+      expect(rp2040.readUint32(IC_TX_ABRT_SOURCE_ADDRESS) & (1 << 16)).toBe(1 << 16);
+      // 붙잡은 바이트는 RX FIFO에 들어가지 않는다. ABORT가 FIFO를 비운다
       expect(rp2040.readUint32(IC_RXFLR_ADDRESS)).toBe(0);
     });
   });

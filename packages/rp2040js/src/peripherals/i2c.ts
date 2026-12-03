@@ -461,6 +461,14 @@ export class RPI2C extends BasePeripheral implements Peripheral {
     this.checkInterrupts();
   }
 
+  /** 진행 중인 전송을 STOP으로 끝낸다. 장치가 `completeStop()`을 부를 때까지 busy다. */
+  private beginStop() {
+    this.stop = true;
+    this.busy = true;
+    this.state = I2CState.Stop;
+    this.onStop();
+  }
+
   private beginStart(repeated: boolean) {
     this.state = I2CState.Start;
     // 표 484: ACTIVITY는 버스 활동을 잡아 지울 때까지 유지한다
@@ -881,12 +889,24 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         // 같은 쓰기로 ENABLE을 끄면 Idle ABORT는 무시한다(가정)
         const idleAbort = abortRequested && this.state === I2CState.Idle && !!(value & ENABLE);
         value = (value & ~ABORT) | aborting | (startAbort ? ABORT : 0);
+        // RX_FIFO_FULL_HLD_CTRL로 붙잡은 바이트는 CPU가 읽어야 끝난다. 끄거나 ABORT하면 읽을 CPU를 기다릴 수 없으므로
+        // 그 바이트를 버리고 전송을 STOP으로 끝낸다(가정: 비활성화도 ABORT처럼 STOP을 낸다).
+        const stopHeld = this.heldRead !== null && (!(value & ENABLE) || startAbort);
+        let stopStarted = false;
+        if (stopHeld) {
+          this.heldRead = null;
+        }
         // 지우기가 켜진 enable로 TX_EMPTY를 계산해 라인을 잠시 올리지 않도록 먼저 반영한다.
         this.enable = value;
         if (!(value & ENABLE)) {
           this.txFIFO.reset();
           this.rxFIFO.reset();
           this.heldRead = null;
+          if (stopHeld) {
+            // STOP_DET가 꺼진 뒤에 서지 않도록 상태 비트를 지우기 전에 끝낸다
+            stopStarted = true;
+            this.beginStop();
+          }
           // 표 484: 꺼지면 FIFO가 비워지고 상태 비트가 지워진다
           this.interrupts.clear(DISABLE_CLEARED_INTERRUPTS);
           // 표 503: TX_FLUSH_CNT는 비활성화 때 0이 된다
@@ -899,10 +919,8 @@ export class RPI2C extends BasePeripheral implements Peripheral {
         if (startAbort) {
           // 현재 전송을 마치면 STOP을 낸다. 전송 중인 바이트가 없으면(버스만 잡은 상태) 바로 STOP을 낸다.
           this.stop = true;
-          if (!this.busy) {
-            this.busy = true;
-            this.state = I2CState.Stop;
-            this.onStop();
+          if (!stopStarted && (stopHeld || !this.busy)) {
+            this.beginStop();
           }
         }
         // TX_EMPTY·RX_FULL은 enable과 FIFO 수준을 따른다
