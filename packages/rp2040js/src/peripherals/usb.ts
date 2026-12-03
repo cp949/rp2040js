@@ -156,6 +156,33 @@ enum SIELineState {
   SE1 = 0b11,
 }
 
+// SIE_STATUS 비트와 INTR 비트의 대응. 호스트 모드의 표는 장치 모드 표의 부분집합이다.
+const HOST_INTR_MAP: readonly (readonly [number, number])[] = [
+  [SIE_TRANS_COMPLETE, INTR_TRANS_COMPLETE],
+  [SIE_STALL_REC, INTR_STALL],
+  [SIE_CRC_ERROR, INTR_ERROR_CRC],
+  [SIE_BIT_STUFF_ERROR, INTR_ERROR_BIT_STUFF],
+  [SIE_RX_OVERFLOW, INTR_ERROR_RX_OVERFLOW],
+  [SIE_RX_TIMEOUT, INTR_ERROR_RX_TIMEOUT],
+  [SIE_DATA_SEQ_ERROR, INTR_ERROR_DATA_SEQ],
+];
+
+const DEVICE_INTR_MAP: readonly (readonly [number, number])[] = [
+  [SIE_TRANS_COMPLETE, INTR_TRANS_COMPLETE],
+  [SIE_SETUP_REC, INTR_SETUP_REQ],
+  [SIE_RESUME, INTR_DEV_RESUME_FROM_HOST],
+  [SIE_SUSPENDED, INTR_DEV_SUSPEND],
+  [SIE_CONNECTED, INTR_DEV_CONN_DIS],
+  [SIE_BUS_RESET, INTR_BUS_RESET],
+  [SIE_VBUS_DETECTED, INTR_VBUS_DETECT],
+  [SIE_STALL_REC, INTR_STALL],
+  [SIE_CRC_ERROR, INTR_ERROR_CRC],
+  [SIE_BIT_STUFF_ERROR, INTR_ERROR_BIT_STUFF],
+  [SIE_RX_OVERFLOW, INTR_ERROR_RX_OVERFLOW],
+  [SIE_RX_TIMEOUT, INTR_ERROR_RX_TIMEOUT],
+  [SIE_DATA_SEQ_ERROR, INTR_ERROR_DATA_SEQ],
+];
+
 const SIE_WRITECLEAR_MASK =
   SIE_DATA_SEQ_ERROR |
   SIE_ACK_REC |
@@ -567,45 +594,10 @@ export class RPUSBController extends BasePeripheral {
     // SIE_STATUS의 비트에 대응하는 INTR 비트를 모아 한 번에 맞춘다.
     let mask = 0;
     let value = 0;
-    if (this.hostMode) {
-      // Host mode interrupt mapping
-      const intRegisterMap = [
-        [SIE_TRANS_COMPLETE, INTR_TRANS_COMPLETE],
-        [SIE_STALL_REC, INTR_STALL],
-        [SIE_CRC_ERROR, INTR_ERROR_CRC],
-        [SIE_BIT_STUFF_ERROR, INTR_ERROR_BIT_STUFF],
-        [SIE_RX_OVERFLOW, INTR_ERROR_RX_OVERFLOW],
-        [SIE_RX_TIMEOUT, INTR_ERROR_RX_TIMEOUT],
-        [SIE_DATA_SEQ_ERROR, INTR_ERROR_DATA_SEQ],
-      ];
-      for (const [sieBit, intRawBit] of intRegisterMap) {
-        mask |= intRawBit;
-        if (this.sieStatus & sieBit) {
-          value |= intRawBit;
-        }
-      }
-    } else {
-      // Device mode interrupt mapping
-      const intRegisterMap = [
-        [SIE_TRANS_COMPLETE, INTR_TRANS_COMPLETE],
-        [SIE_SETUP_REC, INTR_SETUP_REQ],
-        [SIE_RESUME, INTR_DEV_RESUME_FROM_HOST],
-        [SIE_SUSPENDED, INTR_DEV_SUSPEND],
-        [SIE_CONNECTED, INTR_DEV_CONN_DIS],
-        [SIE_BUS_RESET, INTR_BUS_RESET],
-        [SIE_VBUS_DETECTED, INTR_VBUS_DETECT],
-        [SIE_STALL_REC, INTR_STALL],
-        [SIE_CRC_ERROR, INTR_ERROR_CRC],
-        [SIE_BIT_STUFF_ERROR, INTR_ERROR_BIT_STUFF],
-        [SIE_RX_OVERFLOW, INTR_ERROR_RX_OVERFLOW],
-        [SIE_RX_TIMEOUT, INTR_ERROR_RX_TIMEOUT],
-        [SIE_DATA_SEQ_ERROR, INTR_ERROR_DATA_SEQ],
-      ];
-      for (const [sieBit, intRawBit] of intRegisterMap) {
-        mask |= intRawBit;
-        if (this.sieStatus & sieBit) {
-          value |= intRawBit;
-        }
+    for (const [sieBit, intRawBit] of this.hostMode ? HOST_INTR_MAP : DEVICE_INTR_MAP) {
+      mask |= intRawBit;
+      if (this.sieStatus & sieBit) {
+        value |= intRawBit;
       }
     }
     this.interrupts.assign(mask, value);
@@ -921,10 +913,8 @@ export class RPUSBController extends BasePeripheral {
       this.buffStatusUpdated();
 
       this.sieStatus |= SIE_ACK_REC;
-    } else if (result.status === 'nak') {
-      this.sieStatus |= SIE_NAK_REC;
-    } else if (result.status === 'stall') {
-      this.sieStatus |= SIE_STALL_REC;
+    } else {
+      this.recordNakOrStall(result);
     }
 
     this.hostTransactionAlarm.schedule(this.hostTransactionDelayMicroseconds * 1000);
@@ -964,13 +954,20 @@ export class RPUSBController extends BasePeripheral {
       this.sieStatus |= SIE_ACK_REC;
       this.buffStatus |= 1; // Bit 0 for EPX
       this.buffStatusUpdated();
-    } else if (result.status === 'nak') {
+    } else {
+      this.recordNakOrStall(result);
+    }
+
+    this.hostTransactionAlarm.schedule(this.hostTransactionDelayMicroseconds * 1000);
+  }
+
+  // 장치의 NAK·STALL 응답을 SIE_STATUS에 남긴다. ACK는 호출하는 쪽이 전송 방향에 맞게 처리한다.
+  private recordNakOrStall(result: USBTransferResult): void {
+    if (result.status === 'nak') {
       this.sieStatus |= SIE_NAK_REC;
     } else if (result.status === 'stall') {
       this.sieStatus |= SIE_STALL_REC;
     }
-
-    this.hostTransactionAlarm.schedule(this.hostTransactionDelayMicroseconds * 1000);
   }
 
   private completeHostTransaction(): void {
