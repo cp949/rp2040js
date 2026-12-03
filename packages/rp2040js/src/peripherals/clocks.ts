@@ -257,6 +257,7 @@ export class RPClocks extends BasePeripheral implements Peripheral {
     super(rp2040, name);
     // 펌웨어가 클록 레지스터를 쓰기 전 값이다.
     // - ref: 생성 시점의 roscFreq. 리셋 레지스터(SRC=ROSC, DIV=1)와 같은 계산이다.
+    // - rtc 46875 Hz: 리셋 값이 아니다. pico-sdk `clocks_init()`가 clk_rtc를 PLL_USB 48 MHz ÷ 1024로 맞춘다.
     // - sys·peri 125 MHz, adc 48 MHz: 리셋 값이 아니다. pico-sdk `clocks_init()`가 설정하는 값이다
     //   (clk_sys·clk_peri는 PLL_SYS 125 MHz, clk_adc는 PLL_USB 48 MHz). 레지스터를 쓰지 않고
     //   코드를 바로 실행하는 테스트가 SDK 설정 뒤와 같은 속도로 돌게 한다.
@@ -352,7 +353,7 @@ export class RPClocks extends BasePeripheral implements Peripheral {
 
   /**
    * PLL·CLOCKS 레지스터와 발진기 주파수로 클록 값을 다시 계산하고 바뀐 클록을 알린다.
-   * - 모든 값을 확정한 뒤 ref → sys → peri → adc 순서로 알린다. 리스너 안의 `frequency()`는 새 값이다.
+   * - 모든 값을 확정한 뒤 ref → sys → peri → adc → rtc 순서로 알린다. 리스너 안의 `frequency()`는 새 값이다.
    * - 계산 결과가 0 Hz이면 마지막 값을 유지한다. 모델링하지 않은 소스이거나 멈춘 클록 생성기다.
    * - 리스너가 예외를 던져도 나머지 리스너를 부르고, 알림을 마친 뒤 첫 예외를 다시 던진다.
    */

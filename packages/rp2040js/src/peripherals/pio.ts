@@ -1018,7 +1018,7 @@ export class StateMachine {
         this.execCtrl = ((value & 0x7fffff9f) | (this.execCtrl & 0x80000000)) >>> 0;
         if (!this.outSticky && (this.stickyPins || this.stickyDirs)) {
           this.releaseSticky();
-          // 거둔 쓰기가 가리던 핀이 바로 바뀐다
+          // 거둔 뒤 다른 OUT_STICKY 상태 머신의 쓰기가 드러나면 그 핀이 바로 바뀐다
           this.pio.checkChangedPins();
         }
         break;
@@ -1461,7 +1461,7 @@ export class RPPIO extends BasePeripheral implements Peripheral {
             this.machines[index].clkDivRestart();
           }
         }
-        // SM_RESTART가 OUT_STICKY 쓰기를 거두면 가려졌던 핀이 바뀐다
+        // SM_RESTART가 OUT_STICKY 쓰기를 거둔 뒤 다른 OUT_STICKY 상태 머신의 쓰기가 드러나면 그 핀이 바뀐다
         this.checkChangedPins();
         break;
       }
