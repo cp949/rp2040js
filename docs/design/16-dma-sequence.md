@@ -9,7 +9,7 @@ DMA 채널 하나의 전송 시퀀스(트리거부터 완료·중단까지)가 �
 | 남은 전송 수, 전송 알람, BUSY, 시작·다시 예약·중단·리셋   | `DMASequence`                                              |
 | 완료 순서(BUSY 해제, onComplete 호출)                     | `DMASequence`                                              |
 | 레지스터 저장, CTRL에서 뽑은 값(TREQ, CHAIN_TO, 링, 크기) | `RPDMAChannel`                                             |
-| 데이터 한 번 이동(주소 증가, 링, BSWAP, sniffer 입력)     | `RPDMAChannel.moveOne()`                                   |
+| 데이터 한 번 이동(주소 증가, 링, BSWAP, sniffer 입력)     | `RPDMAChannel.moveOne()`([DMA sniffer](24-dma-sniffer.md)) |
 | 버스 오류 판정, 오류 비트, 오류 인터럽트                  | `RPDMAChannel.moveOne()`([DMA 페이싱](18-dma-pacing.md))   |
 | 다음 전송까지의 시간(DREQ 레벨, 페이싱 타이머, Permanent) | `RPDMAChannel.nextDelay()`                                 |
 | 완료 인터럽트와 CHAIN_TO 채널 시작                        | `RPDMAChannel.complete()`                                  |
@@ -107,5 +107,5 @@ CTRL의 BUSY 비트는 저장하지 않고 시퀀스 상태에서 읽는다. 상
 
 - `packages/rp2040js/src/dma-sequence.spec.ts`가 모듈 경계에서 전이를 확인한다. 시계는 `MockClock`이고 `moveOne`·`nextDelay`·`onComplete`·`enabled`는 가짜다.
 - `moveOne()`이 false일 때 멈춤은 같은 파일의 "moveOne이 false를 돌려줄 때" 블록이 확인한다.
-- `packages/rp2040js/src/peripherals/dma.spec.ts`가 `RP2040`의 버스 경계에서 길이 0, 가짜 전송, 중단, `CHAN_ABORT`·`MULTI_CHAN_TRIGGER`·`FIFO_LEVELS` 읽기와 별칭을 확인한다.
+- `packages/rp2040js/src/peripherals/dma-transfer-sequence.spec.ts`가 `RP2040`의 버스 경계에서 길이 0, 가짜 전송, 중단, `CHAN_ABORT`·`MULTI_CHAN_TRIGGER`·`FIFO_LEVELS` 읽기와 별칭을 확인한다.
 - `apps/demo`의 `pnpm test:micropython-spi`가 채널 0·1의 `AL1_CTRL`, `MULTI_CHAN_TRIGGER`, `AL1_CTRL` BUSY 폴링을 쓰는 흐름을 확인한다.

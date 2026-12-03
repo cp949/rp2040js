@@ -1,186 +1,33 @@
+// TX FIFO, 프레임 전송, RX 오버런과 RX FIFO 상태, UARTCR.LBE 루프백을 확인한다.
+// 경계: LBE 루프백은 레지스터 저장을 보는 시험이 일부 있지만 데이터 경로를 보는 시험이 대부분이라 이 파일에 둔다.
 import { describe, expect, it } from 'vitest';
+import {
+  UARTIBRD,
+  UARTFBRD,
+  OFFSET_UARTLCR_H,
+  UARTCR,
+  UARTDMACR,
+  UARTEN,
+  TXE,
+  RXE,
+  RXDMAE,
+  TXDMAE,
+  UART0_DR,
+  DMA_CH0_READ_ADDR,
+  DMA_CH0_WRITE_ADDR,
+  DMA_CH0_TRANS_COUNT,
+  DMA_CH0_CTRL_TRIG,
+  DMA_EN,
+  DMA_INCR_READ,
+  DMA_TREQ_SEL_SHIFT,
+  DMA_BUSY,
+  DEST_ADDR,
+} from '../../test-utils/uart-test-utils.js';
 import { MockClock } from '../clock/mock-clock.js';
-import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { DREQChannel } from './dma.js';
-import { RPUART } from './uart.js';
-
-const UARTIBRD = 0x24;
-const UARTFBRD = 0x28;
-const OFFSET_UARTLCR_H = 0x2c;
-const UARTCR = 0x30;
-const UARTDMACR = 0x48;
-
-// UARTCR·UARTDMACR 비트
-const UARTEN = 1 << 0;
-const TXE = 1 << 8;
-const RXE = 1 << 9;
-const RXDMAE = 1 << 0;
-const TXDMAE = 1 << 1;
-const DMAONERR = 1 << 2;
-
-const UART0_DR = 0x40034000;
-const DMA_CH0_READ_ADDR = 0x50000000;
-const DMA_CH0_WRITE_ADDR = 0x50000004;
-const DMA_CH0_TRANS_COUNT = 0x50000008;
-const DMA_CH0_CTRL_TRIG = 0x5000000c;
-const DMA_EN = 1 << 0;
-const DMA_INCR_READ = 1 << 4;
-const DMA_INCR_WRITE = 1 << 5;
-const DMA_TREQ_SEL_SHIFT = 15;
-const DMA_BUSY = 1 << 24;
-const DEST_ADDR = 0x20001000;
 
 describe('UART', () => {
-  it('should correctly return wordLength based on UARTLCR_H value', () => {
-    const rp2040 = new RP2040();
-    const uart = new RPUART(rp2040, 'UART', 0, { rx: 0, tx: 0 });
-    uart.writeUint32(OFFSET_UARTLCR_H, 0x70);
-    expect(uart.wordLength).toEqual(8);
-  });
-
-  it('should correctly calculate the baud rate based on UARTIBRD, UARTFBRD values', () => {
-    const rp2040 = new RP2040();
-    const uart = new RPUART(rp2040, 'UART', 0, { rx: 0, tx: 0 });
-    uart.writeUint32(UARTIBRD, 67); // Values taken from example in section 4.2.7.1. of the datasheet
-    uart.writeUint32(UARTFBRD, 52);
-    expect(uart.baudRate).toEqual(115207);
-  });
-
-  // UARTDMACR과 UART DREQ 계약을 고정한다(데이터시트 §4.2.5, §4.2.8 Table 460).
-  // - RX DREQ는 UARTEN·RXDMAE와 RX FIFO 상태를 따른다.
-  // - TX DREQ는 UARTEN·TXDMAE를 따른다.
-  // MockClock은 advance()로만 진행하므로 DMA 전송 시점이 결정적이다.
-  describe('UARTDMACR와 DMA 요청(DREQ)', () => {
-    // UARTEN·TXE·RXE를 켜고 FIFO를 켠 UART0을 만든다. UARTDMACR은 0인 채로 둔다.
-    // pico-sdk의 uart_init도 FIFO를 켠다. FEN=0이면 RX가 1칸이라 문자 여러 개를 쌓는 테스트가 성립하지 않는다.
-    function createUart() {
-      const rp2040 = new RP2040(new MockClock());
-      const uart = rp2040.uart[0];
-      uart.writeUint32(OFFSET_UARTLCR_H, 0x70);
-      uart.writeUint32(UARTCR, UARTEN | TXE | RXE);
-      return { rp2040, uart };
-    }
-
-    it('UARTDMACR이 RXDMAE·TXDMAE·DMAONERR만 저장하고 읽힌다', () => {
-      // 데이터시트 §4.2.8 Table 460: 비트 31:3은 예약이다.
-      const { uart } = createUart();
-      expect(uart.readUint32(UARTDMACR)).toEqual(0);
-      uart.writeUint32(UARTDMACR, 0xffff_ffff);
-      expect(uart.readUint32(UARTDMACR)).toEqual(RXDMAE | TXDMAE | DMAONERR);
-    });
-
-    it('RX DREQ는 RXDMAE가 켜져 있고 RX FIFO에 문자가 있을 때만 켜진다', () => {
-      // 데이터시트 §4.2.5: UARTRXDMASREQ는 RX FIFO에 문자가 있고 RXDMAE가 1일 때 켜진다.
-      const { rp2040, uart } = createUart();
-      const { dreq } = rp2040;
-
-      uart.feedByte(0x41);
-      expect(dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBeFalsy();
-
-      uart.writeUint32(UARTDMACR, RXDMAE);
-      expect(dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(true);
-
-      uart.readUint32(0); // UARTDR을 읽어 FIFO를 비운다.
-      expect(dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(false);
-
-      uart.feedByte(0x42);
-      expect(dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(true);
-
-      uart.writeUint32(UARTDMACR, 0);
-      expect(dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(false);
-    });
-
-    it('FIFO에 문자가 둘 이상이면 마지막 문자를 읽을 때까지 RX DREQ가 유지된다', () => {
-      const { rp2040, uart } = createUart();
-      uart.writeUint32(UARTDMACR, RXDMAE);
-      uart.feedByte(1);
-      uart.feedByte(2);
-      uart.readUint32(0);
-      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(true);
-      uart.readUint32(0);
-      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(false);
-    });
-
-    it('UARTEN을 끄면 RX·TX DREQ가 모두 꺼진다', () => {
-      // 데이터시트 §4.2.5: UART가 꺼지면 모든 요청 신호가 꺼진다.
-      const { rp2040, uart } = createUart();
-      uart.writeUint32(UARTDMACR, RXDMAE | TXDMAE);
-      uart.feedByte(0x41);
-      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(true);
-      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_TX)).toBe(true);
-
-      uart.writeUint32(UARTCR, TXE | RXE);
-      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(false);
-      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_TX)).toBe(false);
-    });
-
-    it('UARTEN을 켜면 이미 FIFO에 있는 문자의 RX DREQ가 켜진다', () => {
-      const { rp2040, uart } = createUart();
-      uart.writeUint32(UARTDMACR, RXDMAE);
-      uart.feedByte(0x41);
-      uart.writeUint32(UARTCR, TXE | RXE);
-      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(false);
-      uart.writeUint32(UARTCR, UARTEN | TXE | RXE);
-      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBe(true);
-    });
-
-    it('TX DREQ는 TXDMAE가 켜져 있을 때만 켜진다', () => {
-      // 데이터시트 §4.2.5: TXDMAE가 0이면 TX 요청 신호가 꺼진다. TX FIFO에는 빈 칸이 있다.
-      const { rp2040, uart } = createUart();
-      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_TX)).toBeFalsy();
-      uart.writeUint32(UARTDMACR, TXDMAE);
-      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_TX)).toBe(true);
-      uart.writeUint32(UARTDMACR, 0);
-      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_TX)).toBe(false);
-    });
-
-    it('UART1은 UART1의 DREQ 번호를 쓴다', () => {
-      const rp2040 = new RP2040(new MockClock());
-      const uart = rp2040.uart[1];
-      uart.writeUint32(UARTCR, UARTEN | TXE | RXE);
-      uart.writeUint32(UARTDMACR, RXDMAE | TXDMAE);
-      uart.feedByte(0x41);
-      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART1_RX)).toBe(true);
-      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART1_TX)).toBe(true);
-      expect(rp2040.dreq.isHigh(DREQChannel.DREQ_UART0_RX)).toBeFalsy();
-    });
-
-    it('DMA 채널이 문자가 도착하는 만큼 UARTDR에서 읽어 메모리에 쓴다', () => {
-      const clock = new MockClock();
-      const rp2040 = new RP2040(clock);
-      const uart = rp2040.uart[0];
-      uart.writeUint32(OFFSET_UARTLCR_H, 0x70);
-      uart.writeUint32(UARTCR, UARTEN | TXE | RXE);
-      uart.writeUint32(UARTDMACR, RXDMAE);
-
-      rp2040.writeUint32(DMA_CH0_READ_ADDR, UART0_DR);
-      rp2040.writeUint32(DMA_CH0_WRITE_ADDR, DEST_ADDR);
-      rp2040.writeUint32(DMA_CH0_TRANS_COUNT, 3);
-      rp2040.writeUint32(
-        DMA_CH0_CTRL_TRIG,
-        DMA_EN | DMA_INCR_WRITE | (DREQChannel.DREQ_UART0_RX << DMA_TREQ_SEL_SHIFT),
-      ); // 데이터 크기는 1바이트(0)
-
-      clock.advance(1000);
-      expect(rp2040.readUint32(DMA_CH0_CTRL_TRIG) & DMA_BUSY).toEqual(DMA_BUSY);
-      expect(rp2040.readUint32(DMA_CH0_TRANS_COUNT)).toEqual(3);
-
-      uart.feedByte(0x11);
-      uart.feedByte(0x22);
-      clock.advance(1000);
-      expect(rp2040.readUint32(DMA_CH0_TRANS_COUNT)).toEqual(1);
-      expect(rp2040.readUint8(DEST_ADDR)).toEqual(0x11);
-      expect(rp2040.readUint8(DEST_ADDR + 1)).toEqual(0x22);
-      expect(rp2040.readUint32(DMA_CH0_CTRL_TRIG) & DMA_BUSY).toEqual(DMA_BUSY);
-
-      uart.feedByte(0x33);
-      clock.advance(1000);
-      expect(rp2040.readUint8(DEST_ADDR + 2)).toEqual(0x33);
-      expect(rp2040.readUint32(DMA_CH0_CTRL_TRIG) & DMA_BUSY).toEqual(0);
-    });
-  });
-
   // TX FIFO·프레임 전송·RX 오버런 계약을 고정한다(데이터시트 §4.2.2.4, §4.2.2.5, §4.2.3.2.4, 표 447~449).
   // 분주기 IBRD=6250, FBRD=0이면 clk_peri 125 MHz에서 1250 baud다. 1비트가 800 µs라 프레임 시간이 정수 µs로 떨어진다.
   describe('FIFO와 프레임 전송', () => {
@@ -557,76 +404,71 @@ describe('UART', () => {
   });
 });
 
-// UARTRIS가 raw, UARTIMSC가 enable, UARTIMIS가 status다. UARTICR에 쓰면 raw를 지운다. force는 없다.
-describe('RPUART: 인터럽트 레지스터와 IRQ 라인', () => {
-  const UARTIMSC = 0x38;
-  const UARTRIS = 0x3c;
-  const UARTIMIS = 0x40;
-  const UARTICR = 0x44;
-  const RXINTR = 1 << 4;
-  const ATOMIC_XOR = 0x1000;
-  const ATOMIC_SET = 0x2000;
-  const ATOMIC_CLEAR = 0x3000;
-  const pending = (rp2040: RP2040) => !!(rp2040.core.nvic.pending & (1 << IRQ.UART0));
+// §4.2.3.2.6(409쪽), 표 454 LBE(419쪽)
+describe('RPUART: UARTCR.LBE 루프백', () => {
+  const UARTDR = 0x00;
+  const UARTFR = 0x18;
+  const LBE = 1 << 7;
+  const FR_RXFE = 1 << 4;
 
-  // 문자 하나를 받아 RXINTR가 켜진 UART0을 만든다.
-  function receivedByte() {
-    const rp2040 = new RP2040(new MockClock());
+  function createUart(control = UARTEN | TXE | RXE | LBE, lcrh = 0x70) {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
     const uart = rp2040.uart[0];
-    uart.writeUint32(UARTCR, UARTEN | TXE | RXE);
-    uart.feedByte(0x41);
-    expect(uart.readUint32(UARTRIS) & RXINTR).toBe(RXINTR);
-    return { rp2040, uart };
+    const sent: number[] = [];
+    uart.onByte = (value) => sent.push(value);
+    uart.writeUint32(OFFSET_UARTLCR_H, lcrh);
+    uart.writeUint32(UARTCR, control);
+    return { clock, uart, sent };
   }
 
-  it('UARTIMSC로 연 비트는 UARTIMIS에 나오고 IRQ_UART0을 pending으로 만든다', () => {
-    const { rp2040, uart } = receivedByte();
-    expect(uart.readUint32(UARTIMIS)).toBe(0);
-    expect(pending(rp2040)).toBe(false);
-    uart.writeUint32(UARTIMSC, RXINTR);
-    expect(uart.readUint32(UARTIMIS)).toBe(RXINTR);
-    expect(pending(rp2040)).toBe(true);
+  it('UARTCR 비트 7을 저장하고 읽는다', () => {
+    const { uart } = createUart();
+    expect(uart.readUint32(UARTCR)).toBe(UARTEN | TXE | RXE | LBE);
   });
 
-  it('UARTIMSC는 11비트만 저장하고 XOR·SET·CLR 별칭은 현재 값에 적용된다', () => {
-    const rp2040 = new RP2040(new MockClock());
-    const uart = rp2040.uart[0];
-    uart.writeUint32(UARTIMSC, 0xffff);
-    expect(uart.readUint32(UARTIMSC)).toBe(0x7ff);
-    uart.writeUint32(UARTIMSC, 0x0f);
-    rp2040.writeUint32(0x40034000 + UARTIMSC + ATOMIC_CLEAR, 0x03);
-    rp2040.writeUint32(0x40034000 + UARTIMSC + ATOMIC_SET, 0x30);
-    rp2040.writeUint32(0x40034000 + UARTIMSC + ATOMIC_XOR, 0x0c);
-    expect(uart.readUint32(UARTIMSC)).toBe(0x30);
+  it('LBE=1이면 보낸 문자가 RX FIFO로 돌아오고 외부로 나가지 않는다', () => {
+    const { uart, sent } = createUart();
+    uart.writeUint32(UARTDR, 0x41);
+    expect(uart.readUint32(UARTFR) & FR_RXFE).toBe(0);
+    expect(uart.readUint32(UARTDR)).toBe(0x41);
+    expect(sent).toEqual([]);
   });
 
-  it('UARTICR는 쓴 값의 1인 비트만 지우고 별칭에서도 같다', () => {
-    const { rp2040, uart } = receivedByte();
-    rp2040.writeUint32(0x40034000 + UARTICR + ATOMIC_XOR, 1 << 3);
-    expect(uart.readUint32(UARTRIS) & RXINTR).toBe(RXINTR);
-    rp2040.writeUint32(0x40034000 + UARTICR + ATOMIC_XOR, RXINTR);
-    expect(uart.readUint32(UARTRIS) & RXINTR).toBe(0);
+  it('프레임 시간이 지난 뒤에 RX FIFO로 돌아온다', () => {
+    const { clock, uart } = createUart();
+    uart.writeUint32(UARTIBRD, 6250);
+    uart.writeUint32(OFFSET_UARTLCR_H, 0x70);
+    uart.writeUint32(UARTDR, 0x41);
+    expect(uart.readUint32(UARTFR) & FR_RXFE).toBe(FR_RXFE);
+    clock.advance(8_000);
+    expect(uart.readUint32(UARTFR) & FR_RXFE).toBe(0);
+    expect(uart.readUint32(UARTDR)).toBe(0x41);
   });
 
-  it('UARTRIS·UARTIMIS 쓰기는 값을 바꾸지 않고 리셋하면 UARTIMSC가 0이 되며 라인이 내려간다', () => {
-    const { rp2040, uart } = receivedByte();
-    let level = false;
-    const setInterrupt = rp2040.setInterrupt.bind(rp2040);
-    rp2040.setInterrupt = (irq, value) => {
-      if (irq === IRQ.UART0) {
-        level = value;
-      }
-      setInterrupt(irq, value);
-    };
-    uart.writeUint32(UARTIMSC, RXINTR);
-    expect(level).toBe(true);
-    uart.writeUint32(UARTRIS, 0xffffffff);
-    uart.writeUint32(UARTIMIS, 0xffffffff);
-    expect(uart.readUint32(UARTRIS) & RXINTR).toBe(RXINTR);
-    expect(uart.readUint32(UARTIMIS) & RXINTR).toBe(RXINTR);
-    expect(level).toBe(true);
-    uart.reset();
-    expect(level).toBe(false);
-    expect([UARTIMSC, UARTRIS].map((reg) => uart.readUint32(reg))).toEqual([0, 0]);
+  it('받는 쪽은 단어 길이로 자른다', () => {
+    const { uart } = createUart(UARTEN | TXE | RXE | LBE, 0x10); // WLEN=5
+    uart.writeUint32(UARTDR, 0xff);
+    expect(uart.readUint32(UARTDR)).toBe(0x1f);
+  });
+
+  it('LBE=0이면 외부로 나가고 돌아오지 않는다', () => {
+    const { uart, sent } = createUart(UARTEN | TXE | RXE);
+    uart.writeUint32(UARTDR, 0x41);
+    expect(sent).toEqual([0x41]);
+    expect(uart.readUint32(UARTFR) & FR_RXFE).toBe(FR_RXFE);
+  });
+
+  it('RXE가 꺼져 있으면 돌아온 문자를 받지 않는다', () => {
+    const { uart, sent } = createUart(UARTEN | TXE | LBE);
+    uart.writeUint32(UARTDR, 0x41);
+    expect(sent).toEqual([]);
+    expect(uart.readUint32(UARTFR) & FR_RXFE).toBe(FR_RXFE);
+  });
+
+  it('돌아온 문자가 RX 인터럽트를 켠다', () => {
+    const { uart } = createUart(UARTEN | TXE | RXE | LBE, 0x60);
+    uart.writeUint32(UARTDR, 0x41);
+    expect(uart.readUint32(0x3c) & (1 << 4)).toBe(1 << 4);
   });
 });

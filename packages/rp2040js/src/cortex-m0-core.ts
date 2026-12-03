@@ -1,5 +1,6 @@
+import { APB_START_ADDRESS, SIO_START_ADDRESS } from './bus.js';
 import { EXC_HARDFAULT, EXC_IRQ_BASE, EXC_NMI, EXC_SVCALL, Nvic } from './nvic.js';
-import { APB_START_ADDRESS, RP2040, SIO_START_ADDRESS } from './rp2040.js';
+import type { RP2040 } from './rp2040.js';
 
 /* oxlint-disable eslint/no-unused-vars */
 
@@ -597,10 +598,23 @@ export class CortexM0Core {
         return this.APSR;
 
       case SYSM_XPSR:
-        return this.xPSR;
+        // 해석: ARMv6-M에서 MRS로 읽는 EPSR 비트(T, 비트 24)는 0이다. 예외 스택에 쓰는 xPSR은 T=1을 유지한다.
+        return (this.xPSR & ~(1 << 24)) >>> 0;
+
+      // 해석(ARMv6-M ARM을 기억으로 따름, 원문 로컬 없음): SYSm 비트 0은 IPSR, 비트 1은 EPSR, 비트 2가 0이면 APSR 플래그를 읽는다.
+      // EPSR 비트(T)는 MRS로 읽으면 0이다.
+      case SYSM_IAPSR:
+        return (this.APSR | this.IPSR) >>> 0;
+
+      case SYSM_EAPSR:
+        return this.APSR >>> 0;
 
       case SYSM_IPSR:
+      case SYSM_IEPSR:
         return this.IPSR;
+
+      case SYSM_EPSR:
+        return 0;
 
       case SYSM_PRIMASK:
         return this.PM ? 1 : 0;
@@ -656,9 +670,10 @@ export class CortexM0Core {
         }
         break;
 
+      // 구현하지 않은 SYSm에 쓰는 MSR은 값을 버린다. 반환값은 없다.
       default:
-        this.logger.warn(LOG_NAME, `MRS with unimplemented SYSm value: ${sysm}`);
-        return 0;
+        this.logger.warn(LOG_NAME, `MSR with unimplemented SYSm value: ${sysm}`);
+        break;
     }
   }
 
@@ -747,6 +762,210 @@ export class CortexM0Core {
     const wideInstruction = opcode >> 12 === 0b1111 || opcode >> 11 === 0b11101;
     const opcode2 = wideInstruction ? this.readUint16(opcodePC + 2) : 0;
     this.PC += 2;
+    let deltaCycles: number;
+    switch (opcode >> 12) {
+      case 0x0:
+        deltaCycles = this.executeGroup0(opcode, opcode2, opcodePC);
+        break;
+      case 0x1:
+        deltaCycles = this.executeGroup1(opcode, opcode2, opcodePC);
+        break;
+      case 0x2:
+        deltaCycles = this.executeGroup2(opcode, opcode2, opcodePC);
+        break;
+      case 0x3:
+        deltaCycles = this.executeGroup3(opcode, opcode2, opcodePC);
+        break;
+      case 0x4:
+        deltaCycles = this.executeGroup4(opcode, opcode2, opcodePC);
+        break;
+      case 0x5:
+        deltaCycles = this.executeGroup5(opcode, opcode2, opcodePC);
+        break;
+      case 0x6:
+        deltaCycles = this.executeGroup6(opcode, opcode2, opcodePC);
+        break;
+      case 0x7:
+        deltaCycles = this.executeGroup7(opcode, opcode2, opcodePC);
+        break;
+      case 0x8:
+        deltaCycles = this.executeGroup8(opcode, opcode2, opcodePC);
+        break;
+      case 0x9:
+        deltaCycles = this.executeGroup9(opcode, opcode2, opcodePC);
+        break;
+      case 0xa:
+        deltaCycles = this.executeGroupA(opcode, opcode2, opcodePC);
+        break;
+      case 0xb:
+        deltaCycles = this.executeGroupB(opcode, opcode2, opcodePC);
+        break;
+      case 0xc:
+        deltaCycles = this.executeGroupC(opcode, opcode2, opcodePC);
+        break;
+      case 0xd:
+        deltaCycles = this.executeGroupD(opcode, opcode2, opcodePC);
+        break;
+      case 0xe:
+        deltaCycles = this.executeGroupE(opcode, opcode2, opcodePC);
+        break;
+      default: // 0xf
+        deltaCycles = this.executeGroupF(opcode, opcode2, opcodePC);
+        break;
+    }
+
+    // 이 명령의 메모리 접근이 폴트를 냈다. 폴트 명령 주소를 ReturnAddress로 HardFault에 진입한다
+    if (this.rp2040.busFaults !== this.busFaultsSeen) {
+      this.raiseHardFault(opcodePC, 'bus fault');
+    }
+
+    if (this.entryCycles) {
+      deltaCycles += this.entryCycles;
+      this.entryCycles = 0;
+    }
+    this.cycles += deltaCycles;
+    return deltaCycles;
+  }
+
+  /**
+   * opcode 상위 4비트가 0x0인 명령(즉시값 시프트 LSLS·LSRS)을 실행하고 사이클 수를 돌려준다.
+   */
+  private executeGroup0(opcode: number, opcode2: number, opcodePC: number) {
+    // LSLS (immediate)
+    if (opcode >> 11 === 0b00000) {
+      const imm5 = (opcode >> 6) & 0x1f;
+      const Rm = (opcode >> 3) & 0x7;
+      const Rd = opcode & 0x7;
+      const input = this.registers[Rm];
+      const result = input << imm5;
+      this.registers[Rd] = result;
+      this.N = !!(result & 0x80000000);
+      this.Z = result === 0;
+      this.C = imm5 ? !!(input & (1 << (32 - imm5))) : this.C;
+    }
+    // LSRS (immediate)
+    else if (opcode >> 11 === 0b00001) {
+      const imm5 = (opcode >> 6) & 0x1f;
+      const Rm = (opcode >> 3) & 0x7;
+      const Rd = opcode & 0x7;
+      const input = this.registers[Rm];
+      const result = imm5 ? input >>> imm5 : 0;
+      this.registers[Rd] = result;
+      this.N = !!(result & 0x80000000);
+      this.Z = result === 0;
+      this.C = !!((input >>> (imm5 ? imm5 - 1 : 31)) & 0x1);
+    }
+    // 이 그룹에 없는 인코딩은 정의되지 않은 명령이다.
+    else {
+      this.raiseUndefinedInstruction(opcode, opcode2, opcodePC);
+    }
+    return 1;
+  }
+
+  /**
+   * opcode 상위 4비트가 0x1인 명령(즉시값 시프트 ASRS, 레지스터·3비트 즉시값 ADDS·SUBS)을 실행하고 사이클 수를 돌려준다.
+   */
+  private executeGroup1(opcode: number, opcode2: number, opcodePC: number) {
+    // ADDS (Encoding T1)
+    if (opcode >> 9 === 0b0001110) {
+      const imm3 = (opcode >> 6) & 0x7;
+      const Rn = (opcode >> 3) & 0x7;
+      const Rd = opcode & 0x7;
+      this.registers[Rd] = this.addUpdateFlags(this.registers[Rn], imm3);
+    }
+    // ADDS (register)
+    else if (opcode >> 9 === 0b0001100) {
+      const Rm = (opcode >> 6) & 0x7;
+      const Rn = (opcode >> 3) & 0x7;
+      const Rd = opcode & 0x7;
+      this.registers[Rd] = this.addUpdateFlags(this.registers[Rn], this.registers[Rm]);
+    }
+    // ASRS (immediate)
+    else if (opcode >> 11 === 0b00010) {
+      const imm5 = (opcode >> 6) & 0x1f;
+      const Rm = (opcode >> 3) & 0x7;
+      const Rd = opcode & 0x7;
+      const input = this.registers[Rm];
+      const shiftN = imm5 ? imm5 : 32;
+      const result = shiftN < 32 ? input >> shiftN : (input & 0x80000000) >> 31;
+      this.registers[Rd] = result;
+      this.N = !!(result & 0x80000000);
+      this.Z = (result & 0xffffffff) === 0;
+      this.C = input & (1 << (shiftN - 1)) ? true : false;
+    }
+    // SUBS (Encoding T1)
+    else if (opcode >> 9 === 0b0001111) {
+      const imm3 = (opcode >> 6) & 0x7;
+      const Rn = (opcode >> 3) & 0x7;
+      const Rd = opcode & 0x7;
+      this.registers[Rd] = this.substractUpdateFlags(this.registers[Rn], imm3);
+    }
+    // SUBS (register)
+    else if (opcode >> 9 === 0b0001101) {
+      const Rm = (opcode >> 6) & 0x7;
+      const Rn = (opcode >> 3) & 0x7;
+      const Rd = opcode & 0x7;
+      this.registers[Rd] = this.substractUpdateFlags(this.registers[Rn], this.registers[Rm]);
+    }
+    // 이 그룹에 없는 인코딩은 정의되지 않은 명령이다.
+    else {
+      this.raiseUndefinedInstruction(opcode, opcode2, opcodePC);
+    }
+    return 1;
+  }
+
+  /**
+   * opcode 상위 4비트가 0x2인 명령(8비트 즉시값 MOVS·CMP)을 실행하고 사이클 수를 돌려준다.
+   */
+  private executeGroup2(opcode: number, opcode2: number, opcodePC: number) {
+    // CMP immediate
+    if (opcode >> 11 === 0b00101) {
+      const Rn = (opcode >> 8) & 0x7;
+      const imm8 = opcode & 0xff;
+      this.substractUpdateFlags(this.registers[Rn], imm8);
+    }
+    // MOVS
+    else if (opcode >> 11 === 0b00100) {
+      const value = opcode & 0xff;
+      const Rd = (opcode >> 8) & 7;
+      this.registers[Rd] = value;
+      this.N = !!(value & 0x80000000);
+      this.Z = value === 0;
+    }
+    // 이 그룹에 없는 인코딩은 정의되지 않은 명령이다.
+    else {
+      this.raiseUndefinedInstruction(opcode, opcode2, opcodePC);
+    }
+    return 1;
+  }
+
+  /**
+   * opcode 상위 4비트가 0x3인 명령(8비트 즉시값 ADDS·SUBS)을 실행하고 사이클 수를 돌려준다.
+   */
+  private executeGroup3(opcode: number, opcode2: number, opcodePC: number) {
+    // ADDS (Encoding T2)
+    if (opcode >> 11 === 0b00110) {
+      const imm8 = opcode & 0xff;
+      const Rdn = (opcode >> 8) & 0x7;
+      this.registers[Rdn] = this.addUpdateFlags(this.registers[Rdn], imm8);
+    }
+    // SUBS (Encoding T2)
+    else if (opcode >> 11 === 0b00111) {
+      const imm8 = opcode & 0xff;
+      const Rdn = (opcode >> 8) & 0x7;
+      this.registers[Rdn] = this.substractUpdateFlags(this.registers[Rdn], imm8);
+    }
+    // 이 그룹에 없는 인코딩은 정의되지 않은 명령이다.
+    else {
+      this.raiseUndefinedInstruction(opcode, opcode2, opcodePC);
+    }
+    return 1;
+  }
+
+  /**
+   * opcode 상위 4비트가 0x4인 명령(데이터 처리(ADCS·ANDS 등 레지스터끼리 연산), 특수 데이터(ADD·CMP·MOV 상위 레지스터), BX·BLX, LDR 리터럴)을 실행하고 사이클 수를 돌려준다.
+   */
+  private executeGroup4(opcode: number, opcode2: number, opcodePC: number) {
     let deltaCycles = 1;
     // ADCS
     if (opcode >> 6 === 0b0100000101) {
@@ -757,37 +976,6 @@ export class CortexM0Core {
         this.registers[Rm],
         this.C ? 1 : 0,
       );
-    }
-    // ADD (register = SP plus immediate)
-    else if (opcode >> 11 === 0b10101) {
-      const imm8 = opcode & 0xff;
-      const Rd = (opcode >> 8) & 0x7;
-      this.registers[Rd] = this.SP + (imm8 << 2);
-    }
-    // ADD (SP plus immediate)
-    else if (opcode >> 7 === 0b101100000) {
-      const imm32 = (opcode & 0x7f) << 2;
-      this.SP += imm32;
-    }
-    // ADDS (Encoding T1)
-    else if (opcode >> 9 === 0b0001110) {
-      const imm3 = (opcode >> 6) & 0x7;
-      const Rn = (opcode >> 3) & 0x7;
-      const Rd = opcode & 0x7;
-      this.registers[Rd] = this.addUpdateFlags(this.registers[Rn], imm3);
-    }
-    // ADDS (Encoding T2)
-    else if (opcode >> 11 === 0b00110) {
-      const imm8 = opcode & 0xff;
-      const Rdn = (opcode >> 8) & 0x7;
-      this.registers[Rdn] = this.addUpdateFlags(this.registers[Rdn], imm8);
-    }
-    // ADDS (register)
-    else if (opcode >> 9 === 0b0001100) {
-      const Rm = (opcode >> 6) & 0x7;
-      const Rn = (opcode >> 3) & 0x7;
-      const Rd = opcode & 0x7;
-      this.registers[Rd] = this.addUpdateFlags(this.registers[Rn], this.registers[Rm]);
     }
     // ADD (register)
     else if (opcode >> 8 === 0b01000100) {
@@ -805,12 +993,6 @@ export class CortexM0Core {
         this.registers[Rdn] = result & ~0x3;
       }
     }
-    // ADR
-    else if (opcode >> 11 === 0b10100) {
-      const imm8 = opcode & 0xff;
-      const Rd = (opcode >> 8) & 0x7;
-      this.registers[Rd] = (opcodePC & 0xfffffffc) + 4 + (imm8 << 2);
-    }
     // ANDS (Encoding T2)
     else if (opcode >> 6 === 0b0100000000) {
       const Rm = (opcode >> 3) & 0x7;
@@ -819,19 +1001,6 @@ export class CortexM0Core {
       this.registers[Rdn] = result;
       this.N = !!(result & 0x80000000);
       this.Z = (result & 0xffffffff) === 0;
-    }
-    // ASRS (immediate)
-    else if (opcode >> 11 === 0b00010) {
-      const imm5 = (opcode >> 6) & 0x1f;
-      const Rm = (opcode >> 3) & 0x7;
-      const Rd = opcode & 0x7;
-      const input = this.registers[Rm];
-      const shiftN = imm5 ? imm5 : 32;
-      const result = shiftN < 32 ? input >> shiftN : (input & 0x80000000) >> 31;
-      this.registers[Rd] = result;
-      this.N = !!(result & 0x80000000);
-      this.Z = (result & 0xffffffff) === 0;
-      this.C = input & (1 << (shiftN - 1)) ? true : false;
     }
     // ASRS (register)
     else if (opcode >> 6 === 0b0100000100) {
@@ -845,27 +1014,6 @@ export class CortexM0Core {
       this.Z = (result & 0xffffffff) === 0;
       this.C = shiftN ? !!(input & (1 << (shiftN - 1))) : this.C;
     }
-    // B (with cond)
-    else if (opcode >> 12 === 0b1101 && ((opcode >> 9) & 0x7) !== 0b111) {
-      let imm8 = (opcode & 0xff) << 1;
-      const cond = (opcode >> 8) & 0xf;
-      if (imm8 & (1 << 8)) {
-        imm8 = (imm8 & 0x1ff) - 0x200;
-      }
-      if (this.checkCondition(cond)) {
-        this.PC += imm8 + 2;
-        deltaCycles++;
-      }
-    }
-    // B
-    else if (opcode >> 11 === 0b11100) {
-      let imm11 = (opcode & 0x7ff) << 1;
-      if (imm11 & (1 << 11)) {
-        imm11 = (imm11 & 0x7ff) - 0x800;
-      }
-      this.PC += imm11 + 2;
-      deltaCycles++;
-    }
     // BICS
     else if (opcode >> 6 === 0b0100001110) {
       const Rm = (opcode >> 3) & 0x7;
@@ -874,33 +1022,13 @@ export class CortexM0Core {
       this.N = !!(result & 0x80000000);
       this.Z = result === 0;
     }
-    // BKPT
-    else if (opcode >> 8 === 0b10111110) {
-      const imm8 = opcode & 0xff;
-      this.breakRewind = 2;
-      this.rp2040.onBreak(imm8);
-    }
-    // BL
-    else if (opcode >> 11 === 0b11110 && opcode2 >> 14 === 0b11 && ((opcode2 >> 12) & 0x1) == 1) {
-      const imm11 = opcode2 & 0x7ff;
-      const J2 = (opcode2 >> 11) & 0x1;
-      const J1 = (opcode2 >> 13) & 0x1;
-      const imm10 = opcode & 0x3ff;
-      const S = (opcode >> 10) & 0x1;
-      const I1 = 1 - (S ^ J1);
-      const I2 = 1 - (S ^ J2);
-      const imm32 =
-        ((S ? 0b11111111 : 0) << 24) | ((I1 << 23) | (I2 << 22) | (imm10 << 12) | (imm11 << 1));
-      this.LR = (this.PC + 2) | 0x1;
-      this.PC += 2 + imm32;
-      deltaCycles += 2;
-      this.blTaken(this, false);
-    }
     // BLX
     else if (opcode >> 7 === 0b010001111 && (opcode & 0x7) === 0) {
       const Rm = (opcode >> 3) & 0xf;
+      // ARMv6-M 의사코드(원문은 로컬에 없다): target = R[m]을 먼저 읽고 LR을 쓴다. BLX LR이 새 LR로 점프하면 안 된다.
+      const target = this.registers[Rm];
       this.LR = this.PC | 0x1;
-      this.PC = this.registers[Rm] & ~1;
+      this.PC = target & ~1;
       deltaCycles++;
       this.blTaken(this, true);
     }
@@ -916,12 +1044,6 @@ export class CortexM0Core {
       const Rn = opcode & 0x7;
       this.addUpdateFlags(this.registers[Rn], this.registers[Rm]);
     }
-    // CMP immediate
-    else if (opcode >> 11 === 0b00101) {
-      const Rn = (opcode >> 8) & 0x7;
-      const imm8 = opcode & 0xff;
-      this.substractUpdateFlags(this.registers[Rn], imm8);
-    }
     // CMP (register)
     else if (opcode >> 6 === 0b0100001010) {
       const Rm = (opcode >> 3) & 0x7;
@@ -934,25 +1056,6 @@ export class CortexM0Core {
       const Rn = ((opcode >> 4) & 0x8) | (opcode & 0x7);
       this.substractUpdateFlags(this.registers[Rn], this.registers[Rm]);
     }
-    // CPSID i
-    else if (opcode === 0xb672) {
-      this.PM = true;
-    }
-    // CPSIE i
-    else if (opcode === 0xb662) {
-      this.PM = false;
-      this.interruptsUpdated = true;
-    }
-    // DMB SY
-    else if (opcode === 0xf3bf && (opcode2 & 0xfff0) === 0x8f50) {
-      this.PC += 2;
-      deltaCycles += 2;
-    }
-    // DSB SY
-    else if (opcode === 0xf3bf && (opcode2 & 0xfff0) === 0x8f40) {
-      this.PC += 2;
-      deltaCycles += 2;
-    }
     // EORS
     else if (opcode >> 6 === 0b0100000001) {
       const Rm = (opcode >> 3) & 0x7;
@@ -961,45 +1064,6 @@ export class CortexM0Core {
       this.registers[Rdn] = result;
       this.N = !!(result & 0x80000000);
       this.Z = result === 0;
-    }
-    // ISB SY
-    else if (opcode === 0xf3bf && (opcode2 & 0xfff0) === 0x8f60) {
-      this.PC += 2;
-      deltaCycles += 2;
-    }
-    // LDMIA
-    else if (opcode >> 11 === 0b11001) {
-      const Rn = (opcode >> 8) & 0x7;
-      const registers = opcode & 0xff;
-      let address = this.registers[Rn];
-      for (let i = 0; i < 8; i++) {
-        if (registers & (1 << i)) {
-          this.registers[i] = this.readUint32(address);
-          address += 4;
-          deltaCycles++;
-        }
-      }
-      // Write back
-      if (!(registers & (1 << Rn))) {
-        this.registers[Rn] = address;
-      }
-    }
-    // LDR (immediate)
-    else if (opcode >> 11 === 0b01101) {
-      const imm5 = ((opcode >> 6) & 0x1f) << 2;
-      const Rn = (opcode >> 3) & 0x7;
-      const Rt = opcode & 0x7;
-      const addr = this.registers[Rn] + imm5;
-      deltaCycles += this.cyclesIO(addr);
-      this.loadWord(Rt, addr);
-    }
-    // LDR (sp + immediate)
-    else if (opcode >> 11 === 0b10011) {
-      const Rt = (opcode >> 8) & 0x7;
-      const imm8 = opcode & 0xff;
-      const addr = this.SP + (imm8 << 2);
-      deltaCycles += this.cyclesIO(addr);
-      this.loadWord(Rt, addr);
     }
     // LDR (literal)
     else if (opcode >> 11 === 0b01001) {
@@ -1010,23 +1074,127 @@ export class CortexM0Core {
       deltaCycles += this.cyclesIO(addr);
       this.loadWord(Rt, addr);
     }
+    // LSLS (register)
+    else if (opcode >> 6 === 0b0100000010) {
+      const Rm = (opcode >> 3) & 0x7;
+      const Rdn = opcode & 0x7;
+      const input = this.registers[Rdn];
+      const shiftCount = this.registers[Rm] & 0xff;
+      const result = shiftCount >= 32 ? 0 : input << shiftCount;
+      this.registers[Rdn] = result;
+      this.N = !!(result & 0x80000000);
+      this.Z = result === 0;
+      this.C = shiftCount ? shiftCount <= 32 && !!(input & (1 << (32 - shiftCount))) : this.C;
+    }
+    // LSRS (register)
+    else if (opcode >> 6 === 0b0100000011) {
+      const Rm = (opcode >> 3) & 0x7;
+      const Rdn = opcode & 0x7;
+      const shiftAmount = this.registers[Rm] & 0xff;
+      const input = this.registers[Rdn];
+      const result = shiftAmount < 32 ? input >>> shiftAmount : 0;
+      this.registers[Rdn] = result;
+      this.N = !!(result & 0x80000000);
+      this.Z = result === 0;
+      this.C = shiftAmount ? shiftAmount <= 32 && !!((input >>> (shiftAmount - 1)) & 0x1) : this.C;
+    }
+    // MOV
+    else if (opcode >> 8 === 0b01000110) {
+      const Rm = (opcode >> 3) & 0xf;
+      const Rd = ((opcode >> 4) & 0x8) | (opcode & 0x7);
+      let value = Rm === pcRegister ? this.PC + 2 : this.registers[Rm];
+      if (Rd === pcRegister) {
+        deltaCycles++;
+        value &= ~1;
+      } else if (Rd === spRegister) {
+        value &= ~3;
+      }
+      this.registers[Rd] = value;
+    }
+    // MULS
+    else if (opcode >> 6 === 0b0100001101) {
+      const Rn = (opcode >> 3) & 0x7;
+      const Rdm = opcode & 0x7;
+      const result = Math.imul(this.registers[Rn], this.registers[Rdm]);
+      this.registers[Rdm] = result;
+      this.N = !!(result & 0x80000000);
+      this.Z = (result & 0xffffffff) === 0;
+    }
+    // MVNS
+    else if (opcode >> 6 === 0b0100001111) {
+      const Rm = (opcode >> 3) & 7;
+      const Rd = opcode & 7;
+      const result = ~this.registers[Rm];
+      this.registers[Rd] = result;
+      this.N = !!(result & 0x80000000);
+      this.Z = result === 0;
+    }
+    // ORRS (Encoding T2)
+    else if (opcode >> 6 === 0b0100001100) {
+      const Rm = (opcode >> 3) & 0x7;
+      const Rdn = opcode & 0x7;
+      const result = this.registers[Rdn] | this.registers[Rm];
+      this.registers[Rdn] = result;
+      this.N = !!(result & 0x80000000);
+      this.Z = (result & 0xffffffff) === 0;
+    }
+    // ROR
+    else if (opcode >> 6 === 0b0100000111) {
+      const Rm = (opcode >> 3) & 0x7;
+      const Rdn = opcode & 0x7;
+      const input = this.registers[Rdn];
+      const shiftN = this.registers[Rm] & 0xff;
+      const shift = shiftN % 32;
+      const result = (input >>> shift) | (input << (32 - shift));
+      this.registers[Rdn] = result;
+      this.N = !!(result & 0x80000000);
+      this.Z = result === 0;
+      this.C = shiftN ? !!(result & 0x80000000) : this.C;
+    }
+    // NEGS / RSBS
+    else if (opcode >> 6 === 0b0100001001) {
+      const Rn = (opcode >> 3) & 0x7;
+      const Rd = opcode & 0x7;
+      this.registers[Rd] = this.substractUpdateFlags(0, this.registers[Rn]);
+    }
+    // SBCS (Encoding T1)
+    else if (opcode >> 6 === 0b0100000110) {
+      const Rm = (opcode >> 3) & 0x7;
+      const Rdn = opcode & 0x7;
+      this.registers[Rdn] = this.substractUpdateFlags(
+        this.registers[Rdn],
+        this.registers[Rm],
+        this.C ? 0 : 1,
+      );
+    }
+    // TST
+    else if (opcode >> 6 == 0b0100001000) {
+      const Rm = (opcode >> 3) & 0x7;
+      const Rn = opcode & 0x7;
+      const result = this.registers[Rn] & this.registers[Rm];
+      this.N = !!(result & 0x80000000);
+      this.Z = result === 0;
+    }
+    // 이 그룹에 없는 인코딩은 정의되지 않은 명령이다.
+    else {
+      this.raiseUndefinedInstruction(opcode, opcode2, opcodePC);
+    }
+    return deltaCycles;
+  }
+
+  /**
+   * opcode 상위 4비트가 0x5인 명령(레지스터 오프셋 로드·스토어(LDR·LDRB·LDRH·LDRSB·LDRSH·STR·STRB·STRH))을 실행하고 사이클 수를 돌려준다.
+   */
+  private executeGroup5(opcode: number, opcode2: number, opcodePC: number) {
+    let deltaCycles = 1;
     // LDR (register)
-    else if (opcode >> 9 === 0b0101100) {
+    if (opcode >> 9 === 0b0101100) {
       const Rm = (opcode >> 6) & 0x7;
       const Rn = (opcode >> 3) & 0x7;
       const Rt = opcode & 0x7;
       const addr = this.registers[Rm] + this.registers[Rn];
       deltaCycles += this.cyclesIO(addr);
       this.loadWord(Rt, addr);
-    }
-    // LDRB (immediate)
-    else if (opcode >> 11 === 0b01111) {
-      const imm5 = (opcode >> 6) & 0x1f;
-      const Rn = (opcode >> 3) & 0x7;
-      const Rt = opcode & 0x7;
-      const addr = this.registers[Rn] + imm5;
-      deltaCycles += this.cyclesIO(addr);
-      this.registers[Rt] = this.readUint8(addr);
     }
     // LDRB (register)
     else if (opcode >> 9 === 0b0101110) {
@@ -1036,15 +1204,6 @@ export class CortexM0Core {
       const addr = this.registers[Rm] + this.registers[Rn];
       deltaCycles += this.cyclesIO(addr);
       this.registers[Rt] = this.readUint8(addr);
-    }
-    // LDRH (immediate)
-    else if (opcode >> 11 === 0b10001) {
-      const imm5 = (opcode >> 6) & 0x1f;
-      const Rn = (opcode >> 3) & 0x7;
-      const Rt = opcode & 0x7;
-      const addr = this.registers[Rn] + (imm5 << 1);
-      deltaCycles += this.cyclesIO(addr);
-      this.loadHalfword(Rt, addr);
     }
     // LDRH (register)
     else if (opcode >> 9 === 0b0101101) {
@@ -1073,117 +1232,205 @@ export class CortexM0Core {
       deltaCycles += this.cyclesIO(addr);
       this.loadHalfword(Rt, addr, true);
     }
-    // LSLS (immediate)
-    else if (opcode >> 11 === 0b00000) {
-      const imm5 = (opcode >> 6) & 0x1f;
-      const Rm = (opcode >> 3) & 0x7;
-      const Rd = opcode & 0x7;
-      const input = this.registers[Rm];
-      const result = input << imm5;
-      this.registers[Rd] = result;
-      this.N = !!(result & 0x80000000);
-      this.Z = result === 0;
-      this.C = imm5 ? !!(input & (1 << (32 - imm5))) : this.C;
-    }
-    // LSLS (register)
-    else if (opcode >> 6 === 0b0100000010) {
-      const Rm = (opcode >> 3) & 0x7;
-      const Rdn = opcode & 0x7;
-      const input = this.registers[Rdn];
-      const shiftCount = this.registers[Rm] & 0xff;
-      const result = shiftCount >= 32 ? 0 : input << shiftCount;
-      this.registers[Rdn] = result;
-      this.N = !!(result & 0x80000000);
-      this.Z = result === 0;
-      this.C = shiftCount ? shiftCount <= 32 && !!(input & (1 << (32 - shiftCount))) : this.C;
-    }
-    // LSRS (immediate)
-    else if (opcode >> 11 === 0b00001) {
-      const imm5 = (opcode >> 6) & 0x1f;
-      const Rm = (opcode >> 3) & 0x7;
-      const Rd = opcode & 0x7;
-      const input = this.registers[Rm];
-      const result = imm5 ? input >>> imm5 : 0;
-      this.registers[Rd] = result;
-      this.N = !!(result & 0x80000000);
-      this.Z = result === 0;
-      this.C = !!((input >>> (imm5 ? imm5 - 1 : 31)) & 0x1);
-    }
-    // LSRS (register)
-    else if (opcode >> 6 === 0b0100000011) {
-      const Rm = (opcode >> 3) & 0x7;
-      const Rdn = opcode & 0x7;
-      const shiftAmount = this.registers[Rm] & 0xff;
-      const input = this.registers[Rdn];
-      const result = shiftAmount < 32 ? input >>> shiftAmount : 0;
-      this.registers[Rdn] = result;
-      this.N = !!(result & 0x80000000);
-      this.Z = result === 0;
-      this.C = shiftAmount ? shiftAmount <= 32 && !!((input >>> (shiftAmount - 1)) & 0x1) : this.C;
-    }
-    // MOV
-    else if (opcode >> 8 === 0b01000110) {
-      const Rm = (opcode >> 3) & 0xf;
-      const Rd = ((opcode >> 4) & 0x8) | (opcode & 0x7);
-      let value = Rm === pcRegister ? this.PC + 2 : this.registers[Rm];
-      if (Rd === pcRegister) {
-        deltaCycles++;
-        value &= ~1;
-      } else if (Rd === spRegister) {
-        value &= ~3;
-      }
-      this.registers[Rd] = value;
-    }
-    // MOVS
-    else if (opcode >> 11 === 0b00100) {
-      const value = opcode & 0xff;
-      const Rd = (opcode >> 8) & 7;
-      this.registers[Rd] = value;
-      this.N = !!(value & 0x80000000);
-      this.Z = value === 0;
-    }
-    // MRS
-    else if (opcode === 0b1111001111101111 && opcode2 >> 12 == 0b1000) {
-      const SYSm = opcode2 & 0xff;
-      const Rd = (opcode2 >> 8) & 0xf;
-      this.registers[Rd] = this.readSpecialRegister(SYSm);
-      this.PC += 2;
-      deltaCycles += 2;
-    }
-    // MSR
-    else if (opcode >> 4 === 0b111100111000 && opcode2 >> 8 == 0b10001000) {
-      const SYSm = opcode2 & 0xff;
-      const Rn = opcode & 0xf;
-      this.writeSpecialRegister(SYSm, this.registers[Rn]);
-      this.PC += 2;
-      deltaCycles += 2;
-    }
-    // MULS
-    else if (opcode >> 6 === 0b0100001101) {
+    // STR (register)
+    else if (opcode >> 9 === 0b0101000) {
+      const Rm = (opcode >> 6) & 0x7;
       const Rn = (opcode >> 3) & 0x7;
-      const Rdm = opcode & 0x7;
-      const result = Math.imul(this.registers[Rn], this.registers[Rdm]);
-      this.registers[Rdm] = result;
-      this.N = !!(result & 0x80000000);
-      this.Z = (result & 0xffffffff) === 0;
+      const Rt = opcode & 0x7;
+      const address = this.registers[Rm] + this.registers[Rn];
+      deltaCycles += this.cyclesIO(address, true);
+      this.writeUint32(address, this.registers[Rt]);
     }
-    // MVNS
-    else if (opcode >> 6 === 0b0100001111) {
-      const Rm = (opcode >> 3) & 7;
-      const Rd = opcode & 7;
-      const result = ~this.registers[Rm];
-      this.registers[Rd] = result;
-      this.N = !!(result & 0x80000000);
-      this.Z = result === 0;
+    // STRB (register)
+    else if (opcode >> 9 === 0b0101010) {
+      const Rm = (opcode >> 6) & 0x7;
+      const Rn = (opcode >> 3) & 0x7;
+      const Rt = opcode & 0x7;
+      const address = this.registers[Rm] + this.registers[Rn];
+      deltaCycles += this.cyclesIO(address, true);
+      this.writeUint8(address, this.registers[Rt]);
     }
-    // ORRS (Encoding T2)
-    else if (opcode >> 6 === 0b0100001100) {
-      const Rm = (opcode >> 3) & 0x7;
-      const Rdn = opcode & 0x7;
-      const result = this.registers[Rdn] | this.registers[Rm];
-      this.registers[Rdn] = result;
-      this.N = !!(result & 0x80000000);
-      this.Z = (result & 0xffffffff) === 0;
+    // STRH (register)
+    else if (opcode >> 9 === 0b0101001) {
+      const Rm = (opcode >> 6) & 0x7;
+      const Rn = (opcode >> 3) & 0x7;
+      const Rt = opcode & 0x7;
+      const address = this.registers[Rm] + this.registers[Rn];
+      deltaCycles += this.cyclesIO(address, true);
+      this.storeHalfword(address, this.registers[Rt]);
+    }
+    // 이 그룹에 없는 인코딩은 정의되지 않은 명령이다.
+    else {
+      this.raiseUndefinedInstruction(opcode, opcode2, opcodePC);
+    }
+    return deltaCycles;
+  }
+
+  /**
+   * opcode 상위 4비트가 0x6인 명령(즉시 오프셋 워드 LDR·STR)을 실행하고 사이클 수를 돌려준다.
+   */
+  private executeGroup6(opcode: number, opcode2: number, opcodePC: number) {
+    let deltaCycles = 1;
+    // LDR (immediate)
+    if (opcode >> 11 === 0b01101) {
+      const imm5 = ((opcode >> 6) & 0x1f) << 2;
+      const Rn = (opcode >> 3) & 0x7;
+      const Rt = opcode & 0x7;
+      const addr = this.registers[Rn] + imm5;
+      deltaCycles += this.cyclesIO(addr);
+      this.loadWord(Rt, addr);
+    }
+    // STR (immediate)
+    else if (opcode >> 11 === 0b01100) {
+      const imm5 = ((opcode >> 6) & 0x1f) << 2;
+      const Rn = (opcode >> 3) & 0x7;
+      const Rt = opcode & 0x7;
+      const address = this.registers[Rn] + imm5;
+      deltaCycles += this.cyclesIO(address, true);
+      this.writeUint32(address, this.registers[Rt]);
+    }
+    // 이 그룹에 없는 인코딩은 정의되지 않은 명령이다.
+    else {
+      this.raiseUndefinedInstruction(opcode, opcode2, opcodePC);
+    }
+    return deltaCycles;
+  }
+
+  /**
+   * opcode 상위 4비트가 0x7인 명령(즉시 오프셋 바이트 LDRB·STRB)을 실행하고 사이클 수를 돌려준다.
+   */
+  private executeGroup7(opcode: number, opcode2: number, opcodePC: number) {
+    let deltaCycles = 1;
+    // LDRB (immediate)
+    if (opcode >> 11 === 0b01111) {
+      const imm5 = (opcode >> 6) & 0x1f;
+      const Rn = (opcode >> 3) & 0x7;
+      const Rt = opcode & 0x7;
+      const addr = this.registers[Rn] + imm5;
+      deltaCycles += this.cyclesIO(addr);
+      this.registers[Rt] = this.readUint8(addr);
+    }
+    // STRB (immediate)
+    else if (opcode >> 11 === 0b01110) {
+      const imm5 = (opcode >> 6) & 0x1f;
+      const Rn = (opcode >> 3) & 0x7;
+      const Rt = opcode & 0x7;
+      const address = this.registers[Rn] + imm5;
+      deltaCycles += this.cyclesIO(address, true);
+      this.writeUint8(address, this.registers[Rt]);
+    }
+    // 이 그룹에 없는 인코딩은 정의되지 않은 명령이다.
+    else {
+      this.raiseUndefinedInstruction(opcode, opcode2, opcodePC);
+    }
+    return deltaCycles;
+  }
+
+  /**
+   * opcode 상위 4비트가 0x8인 명령(즉시 오프셋 반워드 LDRH·STRH)을 실행하고 사이클 수를 돌려준다.
+   */
+  private executeGroup8(opcode: number, opcode2: number, opcodePC: number) {
+    let deltaCycles = 1;
+    // LDRH (immediate)
+    if (opcode >> 11 === 0b10001) {
+      const imm5 = (opcode >> 6) & 0x1f;
+      const Rn = (opcode >> 3) & 0x7;
+      const Rt = opcode & 0x7;
+      const addr = this.registers[Rn] + (imm5 << 1);
+      deltaCycles += this.cyclesIO(addr);
+      this.loadHalfword(Rt, addr);
+    }
+    // STRH (immediate)
+    else if (opcode >> 11 === 0b10000) {
+      const imm5 = ((opcode >> 6) & 0x1f) << 1;
+      const Rn = (opcode >> 3) & 0x7;
+      const Rt = opcode & 0x7;
+      const address = this.registers[Rn] + imm5;
+      deltaCycles += this.cyclesIO(address, true);
+      this.storeHalfword(address, this.registers[Rt]);
+    }
+    // 이 그룹에 없는 인코딩은 정의되지 않은 명령이다.
+    else {
+      this.raiseUndefinedInstruction(opcode, opcode2, opcodePC);
+    }
+    return deltaCycles;
+  }
+
+  /**
+   * opcode 상위 4비트가 0x9인 명령(SP 기준 LDR·STR)을 실행하고 사이클 수를 돌려준다.
+   */
+  private executeGroup9(opcode: number, opcode2: number, opcodePC: number) {
+    let deltaCycles = 1;
+    // LDR (sp + immediate)
+    if (opcode >> 11 === 0b10011) {
+      const Rt = (opcode >> 8) & 0x7;
+      const imm8 = opcode & 0xff;
+      const addr = this.SP + (imm8 << 2);
+      deltaCycles += this.cyclesIO(addr);
+      this.loadWord(Rt, addr);
+    }
+    // STR (sp + immediate)
+    else if (opcode >> 11 === 0b10010) {
+      const Rt = (opcode >> 8) & 0x7;
+      const imm8 = opcode & 0xff;
+      const address = this.SP + (imm8 << 2);
+      deltaCycles += this.cyclesIO(address, true);
+      this.writeUint32(address, this.registers[Rt]);
+    }
+    // 이 그룹에 없는 인코딩은 정의되지 않은 명령이다.
+    else {
+      this.raiseUndefinedInstruction(opcode, opcode2, opcodePC);
+    }
+    return deltaCycles;
+  }
+
+  /**
+   * opcode 상위 4비트가 0xa인 명령(ADR, SP 기준 ADD(레지스터에 대입))을 실행하고 사이클 수를 돌려준다.
+   */
+  private executeGroupA(opcode: number, opcode2: number, opcodePC: number) {
+    // ADD (register = SP plus immediate)
+    if (opcode >> 11 === 0b10101) {
+      const imm8 = opcode & 0xff;
+      const Rd = (opcode >> 8) & 0x7;
+      this.registers[Rd] = this.SP + (imm8 << 2);
+    }
+    // ADR
+    else if (opcode >> 11 === 0b10100) {
+      const imm8 = opcode & 0xff;
+      const Rd = (opcode >> 8) & 0x7;
+      this.registers[Rd] = (opcodePC & 0xfffffffc) + 4 + (imm8 << 2);
+    }
+    // 이 그룹에 없는 인코딩은 정의되지 않은 명령이다.
+    else {
+      this.raiseUndefinedInstruction(opcode, opcode2, opcodePC);
+    }
+    return 1;
+  }
+
+  /**
+   * opcode 상위 4비트가 0xb인 명령(SP 가감산, PUSH·POP, CPSID·CPSIE, REV 계열, SXT·UXT, BKPT, 힌트(NOP·SEV·WFE·WFI·YIELD))을 실행하고 사이클 수를 돌려준다.
+   */
+  private executeGroupB(opcode: number, opcode2: number, opcodePC: number) {
+    let deltaCycles = 1;
+    // ADD (SP plus immediate)
+    if (opcode >> 7 === 0b101100000) {
+      const imm32 = (opcode & 0x7f) << 2;
+      this.SP += imm32;
+    }
+    // BKPT
+    else if (opcode >> 8 === 0b10111110) {
+      const imm8 = opcode & 0xff;
+      this.breakRewind = 2;
+      this.rp2040.onBreak(imm8);
+    }
+    // CPSID i
+    else if (opcode === 0xb672) {
+      this.PM = true;
+    }
+    // CPSIE i
+    else if (opcode === 0xb662) {
+      this.PM = false;
+      this.interruptsUpdated = true;
     }
     // POP
     else if (opcode >> 9 === 0b1011110) {
@@ -1257,158 +1504,19 @@ export class CortexM0Core {
       const input = this.registers[Rm];
       this.registers[Rd] = signExtend16(((input & 0xff) << 8) | ((input >> 8) & 0xff));
     }
-    // ROR
-    else if (opcode >> 6 === 0b0100000111) {
-      const Rm = (opcode >> 3) & 0x7;
-      const Rdn = opcode & 0x7;
-      const input = this.registers[Rdn];
-      const shiftN = this.registers[Rm] & 0xff;
-      const shift = shiftN % 32;
-      const result = (input >>> shift) | (input << (32 - shift));
-      this.registers[Rdn] = result;
-      this.N = !!(result & 0x80000000);
-      this.Z = result === 0;
-      this.C = shiftN ? !!(result & 0x80000000) : this.C;
-    }
-    // NEGS / RSBS
-    else if (opcode >> 6 === 0b0100001001) {
-      const Rn = (opcode >> 3) & 0x7;
-      const Rd = opcode & 0x7;
-      this.registers[Rd] = this.substractUpdateFlags(0, this.registers[Rn]);
-    }
     // NOP
     else if (opcode === 0b1011111100000000) {
       // Do nothing!
-    }
-    // SBCS (Encoding T1)
-    else if (opcode >> 6 === 0b0100000110) {
-      const Rm = (opcode >> 3) & 0x7;
-      const Rdn = opcode & 0x7;
-      this.registers[Rdn] = this.substractUpdateFlags(
-        this.registers[Rdn],
-        this.registers[Rm],
-        this.C ? 0 : 1,
-      );
     }
     // SEV
     else if (opcode === 0b1011111101000000) {
       // 다른 코어에만 이벤트를 보낸다. 자기 이벤트 레지스터는 그대로다(§2.3.3, §2.4.2.8.2).
       this.rp2040.cores[this.index ^ 1].receiveEvent();
     }
-    // STMIA
-    else if (opcode >> 11 === 0b11000) {
-      const Rn = (opcode >> 8) & 0x7;
-      const registers = opcode & 0xff;
-      let address = this.registers[Rn];
-      for (let i = 0; i < 8; i++) {
-        if (registers & (1 << i)) {
-          this.writeUint32(address, this.registers[i]);
-          address += 4;
-          deltaCycles++;
-        }
-      }
-      // Write back
-      if (!(registers & (1 << Rn))) {
-        this.registers[Rn] = address;
-      }
-    }
-    // STR (immediate)
-    else if (opcode >> 11 === 0b01100) {
-      const imm5 = ((opcode >> 6) & 0x1f) << 2;
-      const Rn = (opcode >> 3) & 0x7;
-      const Rt = opcode & 0x7;
-      const address = this.registers[Rn] + imm5;
-      deltaCycles += this.cyclesIO(address, true);
-      this.writeUint32(address, this.registers[Rt]);
-    }
-    // STR (sp + immediate)
-    else if (opcode >> 11 === 0b10010) {
-      const Rt = (opcode >> 8) & 0x7;
-      const imm8 = opcode & 0xff;
-      const address = this.SP + (imm8 << 2);
-      deltaCycles += this.cyclesIO(address, true);
-      this.writeUint32(address, this.registers[Rt]);
-    }
-    // STR (register)
-    else if (opcode >> 9 === 0b0101000) {
-      const Rm = (opcode >> 6) & 0x7;
-      const Rn = (opcode >> 3) & 0x7;
-      const Rt = opcode & 0x7;
-      const address = this.registers[Rm] + this.registers[Rn];
-      deltaCycles += this.cyclesIO(address, true);
-      this.writeUint32(address, this.registers[Rt]);
-    }
-    // STRB (immediate)
-    else if (opcode >> 11 === 0b01110) {
-      const imm5 = (opcode >> 6) & 0x1f;
-      const Rn = (opcode >> 3) & 0x7;
-      const Rt = opcode & 0x7;
-      const address = this.registers[Rn] + imm5;
-      deltaCycles += this.cyclesIO(address, true);
-      this.writeUint8(address, this.registers[Rt]);
-    }
-    // STRB (register)
-    else if (opcode >> 9 === 0b0101010) {
-      const Rm = (opcode >> 6) & 0x7;
-      const Rn = (opcode >> 3) & 0x7;
-      const Rt = opcode & 0x7;
-      const address = this.registers[Rm] + this.registers[Rn];
-      deltaCycles += this.cyclesIO(address, true);
-      this.writeUint8(address, this.registers[Rt]);
-    }
-    // STRH (immediate)
-    else if (opcode >> 11 === 0b10000) {
-      const imm5 = ((opcode >> 6) & 0x1f) << 1;
-      const Rn = (opcode >> 3) & 0x7;
-      const Rt = opcode & 0x7;
-      const address = this.registers[Rn] + imm5;
-      deltaCycles += this.cyclesIO(address, true);
-      this.storeHalfword(address, this.registers[Rt]);
-    }
-    // STRH (register)
-    else if (opcode >> 9 === 0b0101001) {
-      const Rm = (opcode >> 6) & 0x7;
-      const Rn = (opcode >> 3) & 0x7;
-      const Rt = opcode & 0x7;
-      const address = this.registers[Rm] + this.registers[Rn];
-      deltaCycles += this.cyclesIO(address, true);
-      this.storeHalfword(address, this.registers[Rt]);
-    }
     // SUB (SP minus immediate)
     else if (opcode >> 7 === 0b101100001) {
       const imm32 = (opcode & 0x7f) << 2;
       this.SP -= imm32;
-    }
-    // SUBS (Encoding T1)
-    else if (opcode >> 9 === 0b0001111) {
-      const imm3 = (opcode >> 6) & 0x7;
-      const Rn = (opcode >> 3) & 0x7;
-      const Rd = opcode & 0x7;
-      this.registers[Rd] = this.substractUpdateFlags(this.registers[Rn], imm3);
-    }
-    // SUBS (Encoding T2)
-    else if (opcode >> 11 === 0b00111) {
-      const imm8 = opcode & 0xff;
-      const Rdn = (opcode >> 8) & 0x7;
-      this.registers[Rdn] = this.substractUpdateFlags(this.registers[Rdn], imm8);
-    }
-    // SUBS (register)
-    else if (opcode >> 9 === 0b0001101) {
-      const Rm = (opcode >> 6) & 0x7;
-      const Rn = (opcode >> 3) & 0x7;
-      const Rd = opcode & 0x7;
-      this.registers[Rd] = this.substractUpdateFlags(this.registers[Rn], this.registers[Rm]);
-    }
-    // SVC
-    else if (opcode >> 8 === 0b11011111) {
-      // 실행 우선순위가 SVCall보다 높거나 같으면(PRIMASK=1, 같은 우선순위 처리기 안, HardFault 처리기 안)
-      // SVCall을 받을 수 없어 HardFault로 올린다. 반환 주소는 SVC 명령이다. 데이터시트는 침묵하는 가정이다.
-      if (this.executionPriority(true) <= this.nvic.exceptionPriority(EXC_SVCALL)) {
-        this.raiseHardFault(opcodePC, 'SVC cannot be taken at the current execution priority');
-      } else {
-        this.nvic.pendSvCall();
-        this.interruptsUpdated = true;
-      }
     }
     // SXTB
     else if (opcode >> 6 === 0b1011001001) {
@@ -1421,23 +1529,6 @@ export class CortexM0Core {
       const Rm = (opcode >> 3) & 0x7;
       const Rd = opcode & 0x7;
       this.registers[Rd] = signExtend16(this.registers[Rm]);
-    }
-    // TST
-    else if (opcode >> 6 == 0b0100001000) {
-      const Rm = (opcode >> 3) & 0x7;
-      const Rn = opcode & 0x7;
-      const result = this.registers[Rn] & this.registers[Rm];
-      this.N = !!(result & 0x80000000);
-      this.Z = result === 0;
-    }
-    // UDF (정의되지 않은 명령을 일부러 실행한다. HardFault로 진입한다)
-    else if (opcode >> 8 == 0b11011110) {
-      this.raiseHardFault(opcodePC, `UDF #${opcode & 0xff}`);
-    }
-    // UDF (Encoding T2)
-    else if (opcode >> 4 === 0b111101111111 && opcode2 >> 12 === 0b1010) {
-      const imm16 = ((opcode & 0xf) << 12) | (opcode2 & 0xfff);
-      this.raiseHardFault(opcodePC, `UDF.W #${imm16}`);
     }
     // UXTB
     else if (opcode >> 6 == 0b1011001011) {
@@ -1476,27 +1567,192 @@ export class CortexM0Core {
       this.logger.info(LOG_NAME, 'Yield');
     }
     // 할당되지 않은 힌트. ARMv6-M은 NOP처럼 실행한다. 하위 4비트가 0이 아닌 0xbfXY는 IT(ARMv7-M)라 정의되지 않았다.
+    // 0xbfX0 전체에 맞으므로 NOP·SEV·WFE·WFI·YIELD 분기 뒤에 와야 한다.
     else if (opcode >> 8 === 0b10111111 && (opcode & 0xf) === 0) {
       // Do nothing!
     }
-    // ARMv6-M 명령 인코딩 표에 없는 16·32비트 인코딩은 정의되지 않은 명령이다.
+    // 이 그룹에 없는 인코딩은 정의되지 않은 명령이다.
     else {
-      this.raiseHardFault(
-        opcodePC,
-        `undefined instruction 0x${opcode.toString(16)} (0x${opcode2.toString(16)})`,
-      );
+      this.raiseUndefinedInstruction(opcode, opcode2, opcodePC);
     }
-
-    // 이 명령의 메모리 접근이 폴트를 냈다. 폴트 명령 주소를 ReturnAddress로 HardFault에 진입한다
-    if (this.rp2040.busFaults !== this.busFaultsSeen) {
-      this.raiseHardFault(opcodePC, 'bus fault');
-    }
-
-    if (this.entryCycles) {
-      deltaCycles += this.entryCycles;
-      this.entryCycles = 0;
-    }
-    this.cycles += deltaCycles;
     return deltaCycles;
+  }
+
+  /**
+   * opcode 상위 4비트가 0xc인 명령(LDMIA·STMIA)을 실행하고 사이클 수를 돌려준다.
+   */
+  private executeGroupC(opcode: number, opcode2: number, opcodePC: number) {
+    let deltaCycles = 1;
+    // LDMIA
+    if (opcode >> 11 === 0b11001) {
+      const Rn = (opcode >> 8) & 0x7;
+      const registers = opcode & 0xff;
+      let address = this.registers[Rn];
+      for (let i = 0; i < 8; i++) {
+        if (registers & (1 << i)) {
+          this.registers[i] = this.readUint32(address);
+          address += 4;
+          deltaCycles++;
+        }
+      }
+      // Write back
+      if (!(registers & (1 << Rn))) {
+        this.registers[Rn] = address;
+      }
+    }
+    // STMIA
+    else if (opcode >> 11 === 0b11000) {
+      const Rn = (opcode >> 8) & 0x7;
+      const registers = opcode & 0xff;
+      let address = this.registers[Rn];
+      for (let i = 0; i < 8; i++) {
+        if (registers & (1 << i)) {
+          this.writeUint32(address, this.registers[i]);
+          address += 4;
+          deltaCycles++;
+        }
+      }
+      // Write back
+      if (!(registers & (1 << Rn))) {
+        this.registers[Rn] = address;
+      }
+    }
+    // 이 그룹에 없는 인코딩은 정의되지 않은 명령이다.
+    else {
+      this.raiseUndefinedInstruction(opcode, opcode2, opcodePC);
+    }
+    return deltaCycles;
+  }
+
+  /**
+   * opcode 상위 4비트가 0xd인 명령(조건 분기 B, SVC, UDF)을 실행하고 사이클 수를 돌려준다.
+   */
+  private executeGroupD(opcode: number, opcode2: number, opcodePC: number) {
+    let deltaCycles = 1;
+    // B (with cond)
+    if (opcode >> 12 === 0b1101 && ((opcode >> 9) & 0x7) !== 0b111) {
+      let imm8 = (opcode & 0xff) << 1;
+      const cond = (opcode >> 8) & 0xf;
+      if (imm8 & (1 << 8)) {
+        imm8 = (imm8 & 0x1ff) - 0x200;
+      }
+      if (this.checkCondition(cond)) {
+        this.PC += imm8 + 2;
+        deltaCycles++;
+      }
+    }
+    // SVC
+    else if (opcode >> 8 === 0b11011111) {
+      // 실행 우선순위가 SVCall보다 높거나 같으면(PRIMASK=1, 같은 우선순위 처리기 안, HardFault 처리기 안)
+      // SVCall을 받을 수 없어 HardFault로 올린다. 반환 주소는 SVC 명령이다. 데이터시트는 침묵하는 가정이다.
+      if (this.executionPriority(true) <= this.nvic.exceptionPriority(EXC_SVCALL)) {
+        this.raiseHardFault(opcodePC, 'SVC cannot be taken at the current execution priority');
+      } else {
+        this.nvic.pendSvCall();
+        this.interruptsUpdated = true;
+      }
+    }
+    // UDF (정의되지 않은 명령을 일부러 실행한다. HardFault로 진입한다)
+    else if (opcode >> 8 == 0b11011110) {
+      this.raiseHardFault(opcodePC, `UDF #${opcode & 0xff}`);
+    }
+    // 이 그룹에 없는 인코딩은 정의되지 않은 명령이다.
+    else {
+      this.raiseUndefinedInstruction(opcode, opcode2, opcodePC);
+    }
+    return deltaCycles;
+  }
+
+  /**
+   * opcode 상위 4비트가 0xe인 명령(무조건 분기 B. 0xe8xx~0xefxx(32비트 접두)는 정의되지 않은 명령이다)을 실행하고 사이클 수를 돌려준다.
+   */
+  private executeGroupE(opcode: number, opcode2: number, opcodePC: number) {
+    let deltaCycles = 1;
+    // B
+    if (opcode >> 11 === 0b11100) {
+      let imm11 = (opcode & 0x7ff) << 1;
+      if (imm11 & (1 << 11)) {
+        imm11 = (imm11 & 0x7ff) - 0x800;
+      }
+      this.PC += imm11 + 2;
+      deltaCycles++;
+    }
+    // 이 그룹에 없는 인코딩은 정의되지 않은 명령이다.
+    else {
+      this.raiseUndefinedInstruction(opcode, opcode2, opcodePC);
+    }
+    return deltaCycles;
+  }
+
+  /**
+   * opcode 상위 4비트가 0xf인 명령(32비트 명령(BL, DMB·DSB·ISB, MRS, MSR, UDF T2))을 실행하고 사이클 수를 돌려준다.
+   */
+  private executeGroupF(opcode: number, opcode2: number, opcodePC: number) {
+    let deltaCycles = 1;
+    // BL
+    if (opcode >> 11 === 0b11110 && opcode2 >> 14 === 0b11 && ((opcode2 >> 12) & 0x1) == 1) {
+      const imm11 = opcode2 & 0x7ff;
+      const J2 = (opcode2 >> 11) & 0x1;
+      const J1 = (opcode2 >> 13) & 0x1;
+      const imm10 = opcode & 0x3ff;
+      const S = (opcode >> 10) & 0x1;
+      const I1 = 1 - (S ^ J1);
+      const I2 = 1 - (S ^ J2);
+      const imm32 =
+        ((S ? 0b11111111 : 0) << 24) | ((I1 << 23) | (I2 << 22) | (imm10 << 12) | (imm11 << 1));
+      this.LR = (this.PC + 2) | 0x1;
+      this.PC += 2 + imm32;
+      deltaCycles += 2;
+      this.blTaken(this, false);
+    }
+    // DMB SY
+    else if (opcode === 0xf3bf && (opcode2 & 0xfff0) === 0x8f50) {
+      this.PC += 2;
+      deltaCycles += 2;
+    }
+    // DSB SY
+    else if (opcode === 0xf3bf && (opcode2 & 0xfff0) === 0x8f40) {
+      this.PC += 2;
+      deltaCycles += 2;
+    }
+    // ISB SY
+    else if (opcode === 0xf3bf && (opcode2 & 0xfff0) === 0x8f60) {
+      this.PC += 2;
+      deltaCycles += 2;
+    }
+    // MRS
+    else if (opcode === 0b1111001111101111 && opcode2 >> 12 == 0b1000) {
+      const SYSm = opcode2 & 0xff;
+      const Rd = (opcode2 >> 8) & 0xf;
+      this.registers[Rd] = this.readSpecialRegister(SYSm);
+      this.PC += 2;
+      deltaCycles += 2;
+    }
+    // MSR
+    else if (opcode >> 4 === 0b111100111000 && opcode2 >> 8 == 0b10001000) {
+      const SYSm = opcode2 & 0xff;
+      const Rn = opcode & 0xf;
+      this.writeSpecialRegister(SYSm, this.registers[Rn]);
+      this.PC += 2;
+      deltaCycles += 2;
+    }
+    // UDF (Encoding T2)
+    else if (opcode >> 4 === 0b111101111111 && opcode2 >> 12 === 0b1010) {
+      const imm16 = ((opcode & 0xf) << 12) | (opcode2 & 0xfff);
+      this.raiseHardFault(opcodePC, `UDF.W #${imm16}`);
+    }
+    // 이 그룹에 없는 인코딩은 정의되지 않은 명령이다.
+    else {
+      this.raiseUndefinedInstruction(opcode, opcode2, opcodePC);
+    }
+    return deltaCycles;
+  }
+
+  /** ARMv6-M 명령 인코딩 표에 없는 16·32비트 인코딩은 정의되지 않은 명령이다. */
+  private raiseUndefinedInstruction(opcode: number, opcode2: number, opcodePC: number) {
+    this.raiseHardFault(
+      opcodePC,
+      `undefined instruction 0x${opcode.toString(16)} (0x${opcode2.toString(16)})`,
+    );
   }
 }

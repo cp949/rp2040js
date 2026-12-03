@@ -225,10 +225,11 @@ describe('RPReset: 블록 리셋의 부작용', () => {
     rp2040.writeUint32(0x502000d8, pioSET(PIO_DEST_PINDIRS, 1)); // SM0_INSTR
     rp2040.writeUint32(0x502000d8, pioSET(PIO_DEST_PINS, 1));
     rp2040.pio[0].step();
-    expect(states).toEqual([GPIOPinState.High]);
+    // 주입한 명령이 바꾼 핀은 바로 알린다. 방향을 출력으로 바꾼 순간은 low다.
+    expect(states).toEqual([GPIOPinState.Low, GPIOPinState.High]);
     resetBlock(rp2040, 10);
     // 출력이 꺼지고 pad 리셋값의 pull-down이 남는다
-    expect(states).toEqual([GPIOPinState.High, GPIOPinState.InputPullDown]);
+    expect(states).toEqual([GPIOPinState.Low, GPIOPinState.High, GPIOPinState.InputPullDown]);
   });
 
   it('PWM 블록 리셋은 PWM 출력을 low로 돌리고 GPIO 리스너에 알린다', () => {

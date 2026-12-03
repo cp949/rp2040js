@@ -238,3 +238,15 @@ describe('RPPLL: 클록 트리', () => {
     expect(rp2040.clocks.frequency('sys')).toEqual(125 * MHz);
   });
 });
+
+describe.each([
+  { pll: 'PLL_SYS', base: PLL_SYS_BASE },
+  { pll: 'PLL_USB', base: PLL_USB_BASE },
+])('RPPLL($pll): CS.LOCK이 서도 부호 없는 값으로 읽는다', ({ base }) => {
+  it('LOCK이 켜지면 CS가 비트 31을 포함한 부호 없는 값이다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    configure(rp2040, base);
+    rp2040.writeUint32(base + PWR, 0);
+    expect(rp2040.readUint32(base + CS)).toBe(0x80000001);
+  });
+});

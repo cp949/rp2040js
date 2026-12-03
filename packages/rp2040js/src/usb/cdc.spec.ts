@@ -219,6 +219,12 @@ const micropythonDescriptors = [
   ...[7, 5, 130, 2, 64, 0, 0], // Endpoint (bulk IN 2)
 ];
 
+/** 장치가 컨트롤 읽기의 상태 단계(길이 0 OUT)를 요청하고 호스트의 길이 0 패킷이 전달된 상황을 흉내 낸다. */
+function finishStatusStage(usb: RPUSBController) {
+  usb.onEndpointRead!(0, 0);
+  usb.onEndpointReadDone!(0);
+}
+
 /** A USBCDC on a fake controller, enumerated with MicroPython's descriptors (OUT endpoint 2). */
 function createEnumeratedCDC() {
   const reads: { endpoint: number; data: number[] }[] = [];
@@ -232,7 +238,10 @@ function createEnumeratedCDC() {
   const cdc = new USBCDC(usb);
   usb.onEndpointWrite!(0, new Uint8Array(0)); // ack -> host asks for the configuration
   usb.onEndpointWrite!(0, new Uint8Array(micropythonDescriptors.slice(0, 9)));
+  finishStatusStage(usb);
   usb.onEndpointWrite!(0, new Uint8Array(micropythonDescriptors));
+  finishStatusStage(usb);
+  reads.length = 0;
   return { cdc, usb, reads };
 }
 
@@ -307,6 +316,158 @@ describe('USBCDC host', () => {
   });
 });
 
+describe('USBCDC 컨트롤 읽기의 상태 단계', () => {
+  /** 열거를 시작해 첫 설정 디스크립터 요청(9바이트)까지 보낸 호스트와 보낸 SETUP·읽기 완료 기록 */
+  function startEnumeration() {
+    const setups: number[][] = [];
+    const reads: { endpoint: number; data: number[] }[] = [];
+    const usb = {
+      resetDevice() {},
+      sendSetupPacket(packet: Uint8Array) {
+        setups.push(Array.from(packet));
+      },
+      endpointReadDone(endpoint: number, buffer: Uint8Array) {
+        reads.push({ endpoint, data: Array.from(buffer) });
+      },
+    } as Partial<RPUSBController> as RPUSBController;
+    const cdc = new USBCDC(usb);
+    usb.onEndpointWrite!(0, new Uint8Array(0)); // SET_ADDRESS 응답
+    setups.length = 0;
+    return { cdc, usb, setups, reads };
+  }
+
+  it('데이터 단계를 받아도 상태 단계가 끝나기 전에는 다음 SETUP을 보내지 않는다', () => {
+    const { usb, setups } = startEnumeration();
+    usb.onEndpointWrite!(0, new Uint8Array(micropythonDescriptors.slice(0, 9)));
+    expect(setups).toEqual([]);
+  });
+
+  it('장치가 상태 단계를 요청하면 길이 0 패킷으로 답하고 전달된 뒤에 다음 SETUP을 보낸다', () => {
+    const { usb, setups, reads } = startEnumeration();
+    usb.onEndpointWrite!(0, new Uint8Array(micropythonDescriptors.slice(0, 9)));
+    usb.onEndpointRead!(0, 0);
+    expect(reads).toEqual([{ endpoint: 0, data: [] }]);
+    // 길이 0 패킷이 전달되기 전에는 다음 컨트롤 전송이 섞이지 않게 SETUP을 보내지 않는다.
+    expect(setups).toEqual([]);
+
+    usb.onEndpointReadDone!(0);
+    expect(setups).toHaveLength(1);
+    expect(setups[0][1]).toBe(6); // GET_DESCRIPTOR(전체 길이)
+  });
+
+  it('장치가 데이터 단계가 끝나기 전에 상태 단계를 요청해도 데이터를 받은 뒤에 답한다', () => {
+    const { usb, setups, reads } = startEnumeration();
+    usb.onEndpointRead!(0, 0);
+    expect(reads).toEqual([]);
+
+    usb.onEndpointWrite!(0, new Uint8Array(micropythonDescriptors.slice(0, 9)));
+    expect(reads).toEqual([{ endpoint: 0, data: [] }]);
+    expect(setups).toEqual([]);
+    usb.onEndpointReadDone!(0);
+    expect(setups).toHaveLength(1);
+  });
+
+  it('다음 SETUP은 한 번만 보낸다', () => {
+    const { usb, setups } = startEnumeration();
+    usb.onEndpointWrite!(0, new Uint8Array(micropythonDescriptors.slice(0, 9)));
+    finishStatusStage(usb);
+    usb.onEndpointReadDone!(0);
+    expect(setups).toHaveLength(1);
+  });
+
+  it('다른 엔드포인트의 읽기 완료는 다음 SETUP을 보내지 않는다', () => {
+    const { usb, setups } = startEnumeration();
+    usb.onEndpointWrite!(0, new Uint8Array(micropythonDescriptors.slice(0, 9)));
+    usb.onEndpointRead!(0, 0);
+    usb.onEndpointReadDone!(2);
+    expect(setups).toEqual([]);
+  });
+
+  it('USB를 다시 켜면 이전 열거의 상태 단계 대기를 버린다', () => {
+    const { usb, setups } = startEnumeration();
+    usb.onEndpointWrite!(0, new Uint8Array(micropythonDescriptors.slice(0, 9)));
+    usb.onUSBEnabled!();
+    usb.onEndpointReadDone!(0);
+    expect(setups).toEqual([]);
+  });
+
+  it('USB를 다시 켜면 이전 열거의 상태 요청도 버려 새 열거의 데이터 단계 전에 길이 0 패킷을 보내지 않는다', () => {
+    const { usb, reads } = startEnumeration();
+    usb.onEndpointRead!(0, 0); // 데이터 단계 전에 상태 단계를 요청했다
+    usb.onUSBEnabled!();
+    usb.onEndpointWrite!(0, new Uint8Array(0)); // 새 열거의 SET_ADDRESS 응답
+    usb.onEndpointWrite!(0, new Uint8Array(micropythonDescriptors.slice(0, 9)));
+    expect(reads).toEqual([]);
+  });
+
+  it('9바이트와 전체 디스크립터 두 단계가 각각 상태 단계를 끝낸 뒤에만 다음 SETUP을 보낸다', () => {
+    const { usb, setups, reads } = startEnumeration();
+    const requests = () => setups.map((setup) => setup[1]);
+
+    // 첫 단계: 장치가 상태 단계를 데이터보다 먼저 요청한다.
+    usb.onEndpointRead!(0, 0);
+    usb.onEndpointWrite!(0, new Uint8Array(micropythonDescriptors.slice(0, 9)));
+    expect(reads).toHaveLength(1);
+    expect(requests()).toEqual([]);
+    usb.onEndpointReadDone!(0);
+    expect(requests()).toEqual([6]); // GET_DESCRIPTOR(전체 길이)
+
+    // 둘째 단계: 첫 단계의 상태 요청이 남아 있으면 길이 0 패킷이 바로 나간다.
+    usb.onEndpointWrite!(0, new Uint8Array(micropythonDescriptors));
+    expect(reads).toHaveLength(1);
+    expect(requests()).toEqual([6]); // SET_CONFIGURATION은 상태 단계가 끝난 뒤에 보낸다
+    usb.onEndpointRead!(0, 0);
+    expect(reads).toHaveLength(2);
+    expect(requests()).toEqual([6]);
+    usb.onEndpointReadDone!(0);
+    expect(requests()).toEqual([6, 9]); // SET_CONFIGURATION
+  });
+});
+
+describe('USBCDC 설정 디스크립터 길이', () => {
+  // wTotalLength가 65(= 64 + 1)라 마지막 데이터 패킷이 1바이트다.
+  const descriptors65 = [
+    ...[9, 2, 65, 0, 2, 1, 0, 128, 125], // Configuration descriptor
+    ...[9, 4, 0, 0, 1, 2, 2, 0, 4], // Interface descriptor (CDC 통신)
+    ...[5, 36, 0, 32, 1],
+    ...[5, 36, 1, 0, 1],
+    ...[4, 36, 2, 2],
+    ...[7, 5, 129, 3, 8, 0, 16], // Endpoint (interrupt)
+    ...[9, 4, 1, 0, 2, 10, 0, 0, 0], // Interface descriptor (CDC 데이터)
+    ...[7, 5, 2, 2, 64, 0, 0], // Endpoint (bulk OUT 2)
+    ...[7, 5, 130, 2, 64, 0, 0], // Endpoint (bulk IN 2)
+    ...[3, 48, 0], // 알 수 없는 디스크립터. 길이를 65바이트로 맞춘다.
+  ];
+
+  it('전체 길이가 65바이트인 장치 응답이 열거를 끝낸다', () => {
+    expect(descriptors65).toHaveLength(65);
+    const setups: number[][] = [];
+    const usb = {
+      resetDevice() {},
+      sendSetupPacket(packet: Uint8Array) {
+        setups.push(Array.from(packet));
+      },
+      endpointReadDone() {},
+    } as Partial<RPUSBController> as RPUSBController;
+    const cdc = new USBCDC(usb);
+    const connected = vi.fn();
+    cdc.onDeviceConnected = connected;
+    usb.onEndpointWrite!(0, new Uint8Array(0)); // SET_ADDRESS 응답
+    usb.onEndpointWrite!(0, new Uint8Array(descriptors65.slice(0, 9)));
+    finishStatusStage(usb);
+    setups.length = 0;
+
+    // 전체 디스크립터는 64바이트와 1바이트 두 패킷으로 온다.
+    usb.onEndpointWrite!(0, new Uint8Array(descriptors65.slice(0, 64)));
+    usb.onEndpointWrite!(0, new Uint8Array(descriptors65.slice(64)));
+    finishStatusStage(usb);
+    expect(setups.map((setup) => setup[1])).toEqual([9]); // SET_CONFIGURATION
+
+    usb.onEndpointWrite!(0, new Uint8Array(0)); // SET_CONFIGURATION 응답
+    expect(connected).toHaveBeenCalledTimes(1);
+  });
+});
+
 // 장치가 USB를 다시 켜면(칩 리셋 뒤 펌웨어 재시작) 호스트 모델이 처음부터 다시 열거해야 한다.
 describe('USBCDC 재열거', () => {
   it('장치가 USB를 다시 켜면 설정 디스크립터를 다시 요청하고 연결 콜백을 다시 부른다', () => {
@@ -327,7 +488,9 @@ describe('USBCDC 재열거', () => {
     expect(setups[0].slice(0, 2)).toEqual([0x80, 6]);
     expect(setups[0][6]).toBe(9);
     usb.onEndpointWrite!(0, new Uint8Array(micropythonDescriptors.slice(0, 9)));
+    finishStatusStage(usb);
     usb.onEndpointWrite!(0, new Uint8Array(micropythonDescriptors));
+    finishStatusStage(usb);
     // 전체 디스크립터를 다시 받은 뒤에만 SET_CONFIGURATION을 한 번 보낸다(bRequest 9)
     expect(setups.map((setup) => setup[1])).toEqual([6, 6, 9]);
     usb.onEndpointWrite!(0, new Uint8Array(0)); // SET_CONFIGURATION 응답
@@ -364,7 +527,9 @@ describe('USBCDC 제어 신호', () => {
     header[3] = descriptors.length >> 8;
     usb.onEndpointWrite!(0, new Uint8Array(0));
     usb.onEndpointWrite!(0, new Uint8Array(header));
+    finishStatusStage(usb);
     usb.onEndpointWrite!(0, new Uint8Array([...header, ...descriptors.slice(9)]));
+    finishStatusStage(usb);
     usb.onEndpointWrite!(0, new Uint8Array(0)); // SET_CONFIGURATION 응답
     return { cdc, usb, setups };
   }

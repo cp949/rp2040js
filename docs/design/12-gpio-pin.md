@@ -107,9 +107,10 @@ IO_BANK0 핀 하나의 출력 소스 선택, pad 레벨 해석, 출력 변경 �
 
 - INTS 니블은 `(INTR & INTE) | INTF`다. `irqMasked(enable, force)`가 이 식을 한 곳에서 계산한다.
 - core0은 자기 INTE·INTF를 `irqMaskedStatus`로 읽는다. core1(proc1)과 dormant_wake는 `RPIO`가 가진 INTE·INTF를 `irqMasked`에 넘긴다.
+- IRQ 13 라인(두 코어 NVIC로 가는 신호)은 `RPIO`가 계산한다. 핀은 `RPIO.updateIrqLines()`로 전체 재계산을 요청하고 `RPIO.pinIrqStatusChanged()`로 INTR 변화를 알린다.
 - `writeIrqEnable`과 `writeIrqForce`는 값이 바뀔 때만 IRQ 13 라인을 다시 계산한다.
 - `writeCtrl`은 CTRL.IRQOVER(비트 29:28)가 바뀔 때만 IRQ 13 라인을 다시 계산한다. IRQOVER는 INTE·INTF·INTR과 무관하게 라인을 강제하거나 반전한다.
-- 핀의 입력이 바뀌어 INTR이 바뀌면 `refreshInput`이 `RP2040.gpioIrqStatusChanged`를 부른다. core0 또는 core1의 INTE가 켜진 비트가 바뀐 때만 라인을 다시 계산한다.
+- 핀의 입력이 바뀌어 INTR이 바뀌면 `refreshInput`이 `RPIO.pinIrqStatusChanged`를 부른다. core0 또는 core1의 INTE가 켜진 비트가 바뀐 때만 라인을 다시 계산한다.
 - `ctrl`, `padValue`, `irqStatus`, `irqEnableMask`, `irqForceMask`는 읽기 전용이다. 쓰기는 `writeCtrl`, `writePad`, `writeIrqEnable`, `writeIrqForce`, `reset`이 한다.
 
 ## QSPI SS pad

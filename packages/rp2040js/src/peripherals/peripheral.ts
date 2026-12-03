@@ -6,14 +6,15 @@ const ATOMIC_XOR = 1;
 const ATOMIC_SET = 2;
 const ATOMIC_CLEAR = 3;
 
+/** 별칭 쓰기 결과를 부호 없는 32비트 값으로 돌려준다. 저장한 값을 그대로 읽는 레지스터가 bit 31에서 음수가 되지 않게 한다. */
 export function atomicUpdate(currentValue: number, atomicType: number, newValue: number) {
   switch (atomicType) {
     case ATOMIC_XOR:
-      return currentValue ^ newValue;
+      return (currentValue ^ newValue) >>> 0;
     case ATOMIC_SET:
-      return currentValue | newValue;
+      return (currentValue | newValue) >>> 0;
     case ATOMIC_CLEAR:
-      return currentValue & ~newValue;
+      return (currentValue & ~newValue) >>> 0;
     default:
       console.warn('Atomic update called with invalid writeType', atomicType);
       return newValue;

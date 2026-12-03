@@ -134,7 +134,7 @@ export class RPXOSC extends BasePeripheral implements Peripheral, DormantOscilla
         if (this.enabled) {
           status |= STATUS_ENABLED;
         }
-        return status;
+        return status >>> 0;
       }
 
       case XOSC_DORMANT:

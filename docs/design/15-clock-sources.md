@@ -9,7 +9,7 @@
 | 소스 상태(`running`, `frequency`, `onChange`) 제공    | `RPXOSC`, `RPROSC`, `RPPLL`이 각자 `ClockSource`를 구현한다. PLL_SYS·PLL_USB는 같은 `RPPLL`이다.       |
 | 소스를 보고 clk_ref·clk_sys·clk_peri·clk_adc를 계산   | `RPClocks`. `source(name)`으로 소스 객체를 찾는다.                                                     |
 | 소스 변경 구독                                        | `RPClocks`. XOSC·ROSC는 `registerSource()`로, PLL은 생성자에서 구독한다.                               |
-| 소스와 클록 주파수를 재는 주파수 카운터 FC0           | `RPClocks`. 레지스터는 CLOCKS 블록의 0x80~0x9c다.                                                      |
+| 소스와 클록 주파수를 재는 주파수 카운터 FC0           | `ClockFrequencyCounter`. 레지스터는 CLOCKS 블록의 0x80~0x9c이고 `RPClocks`가 이 범위만 넘긴다.         |
 | clk_sys 소스가 멈췄을 때 clk_ref로 되돌리는 클록 복구 | `ClockResus`. 멈춤 판정은 소스의 `running`을 읽는 `RPClocks`가 맡는다([클록 복구](17-clock-resus.md)). |
 
 중앙 모듈은 없다. 소스마다 자기 상태를 직접 낸다. `ClockSourceNotifier`는 구독자 목록만 가진 작은 도우미다.
@@ -90,6 +90,7 @@ CLOCKS 블록의 FC0 레지스터(0x80~0x9c)는 표 240~247의 필드 폭과 리
 | FC0_STATUS   | 0x98   | RO                   | 0         |
 | FC0_RESULT   | 0x9c   | KHZ[29:5], FRAC[4:0] | 0         |
 
+- `ClockFrequencyCounter`는 소스 조회(`source`)와 클록 주파수 조회(`frequency`)만 주입받는다. `RP2040`과 `RPClocks`를 가져오지 않는다.
 - FC0_SRC 쓰기가 측정을 시작하고 즉시 끝낸다. DONE=1, RUNNING=0, WAITING=0이다. 가상 시계로 측정 구간을 흉내 내지 않는다.
 - FC0_STATUS 비트: PASS[0], DONE[4], RUNNING[8], WAITING[12], FAIL[16], SLOW[20], FAST[24], DIED[28].
 
@@ -105,12 +106,13 @@ CLOCKS 블록의 FC0 레지스터(0x80~0x9c)는 표 240~247의 필드 폭과 리
 | 9 clk_sys       | `clocks.frequency('sys')`                |
 | 10 clk_peri     | `clocks.frequency('peri')`               |
 | 12 clk_adc      | `clocks.frequency('adc')`                |
+| 13 clk_rtc      | `clocks.frequency('rtc')`                |
 | 그 밖의 모든 값 | 재지 않는다. DIED·FAIL·DONE으로 끝난다.  |
 
 - RESULT.KHZ는 주파수를 kHz로 내림한 값이다. FRAC은 0이다.
 - 소스(1·2·3·5)가 멈췄으면(`running=false`) DIED·FAIL·DONE으로 끝나고 RESULT는 0이다.
-- 클록(8·9·10·12)은 멈춤이 없다. 클록 트리가 마지막 값을 유지하므로 그 값을 잰다.
-- 지원하지 않는 값은 0 NULL, 4 rosc_ph, 6·7 GPIN, 11 clk_usb, 13 clk_rtc, 14 이상이다.
+- 클록(8·9·10·12·13)은 멈춤이 없다. 클록 트리가 마지막 값을 유지하므로 그 값을 잰다.
+- 지원하지 않는 값은 0 NULL, 4 rosc_ph, 6·7 GPIN, 11 clk_usb, 14 이상이다.
 - 판정: `FC0_MIN_KHZ ≤ kHz ≤ FC0_MAX_KHZ`이면 PASS다. kHz가 MAX보다 크면 FAST, MIN보다 작으면 SLOW다. DIED·FAST·SLOW 중 하나라도 서면 FAIL이다. 판정 결과는 DONE과 함께 선다.
 - pico-sdk `frequency_count_khz()`는 RUNNING이 0이기를 기다리고, 레지스터를 설정하고 `FC0_SRC`를 쓴 뒤, DONE을 기다려 `RESULT >> 5`를 읽는다. 에뮬레이터에서 이 순서가 끝까지 돈다.
 - FC0_REF_KHZ·FC0_DELAY·FC0_INTERVAL은 저장만 하고 결과에 영향이 없다.
@@ -136,4 +138,5 @@ CLOCKS 블록의 FC0 레지스터(0x80~0x9c)는 표 240~247의 필드 폭과 리
 - `packages/rp2040js/src/peripherals/pll.spec.ts`가 PWR·LOCK·주파수·`onChange`와 꺼진 PLL에서 clk_sys가 마지막 값을 유지하는지 확인한다.
 - `packages/rp2040js/src/peripherals/xosc.spec.ts`와 `rosc.spec.ts`가 `running`·`frequency`·`onChange`를 확인한다. `rosc.spec.ts`는 DIV 주파수, clk_ref 추종, RANDOMBIT도 확인한다.
 - `packages/rp2040js/src/peripherals/clocks-fc0.spec.ts`가 FC0 레지스터, 소스별 측정, DIED, PASS·SLOW·FAST 경계, pico-sdk 호출 순서를 확인한다.
+- `packages/rp2040js/src/clock-frequency-counter.spec.ts`가 칩 없이 가짜 소스·가짜 주파수 조회로 SRC 번호와 조회 함수의 대응, 지원하지 않는 SRC의 DIED, SRC 8비트 폭, 주소 범위를 확인한다. 레지스터 폭과 PASS·SLOW·FAST 판정은 위 `clocks-fc0.spec.ts`가 맡는다.
 - MicroPython `os.urandom`이 서로 다른 바이트를 내는지는 [외부 펌웨어 호환성](../firmware-compatibility.md)에 있다.

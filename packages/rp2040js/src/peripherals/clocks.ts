@@ -1,3 +1,4 @@
+import { ClockFrequencyCounter } from '../clock-frequency-counter.js';
 import { ClockResus } from '../clock-resus.js';
 import type { ClockSource } from '../clock-source.js';
 import { IRQ } from '../irq.js';
@@ -7,13 +8,13 @@ import { BasePeripheral, Peripheral } from './peripheral.js';
 import { DEFAULT_ROSC_HZ } from './rosc.js';
 
 /** `RPClocks.frequency()`·`onChange()`로 다루는 클록 이름 */
-export type ClockName = 'ref' | 'sys' | 'peri' | 'adc';
+export type ClockName = 'ref' | 'sys' | 'peri' | 'adc' | 'rtc';
 
 /** 클록 주파수가 바뀐 뒤 불린다. 인자는 새 주파수와 이전 주파수(Hz)다. */
 export type ClockListener = (hz: number, oldHz: number) => void;
 
 // 재계산 뒤 값을 비교하고 알리는 순서
-const CLOCK_NAMES: readonly ClockName[] = ['ref', 'sys', 'peri', 'adc'];
+const CLOCK_NAMES: readonly ClockName[] = ['ref', 'sys', 'peri', 'adc', 'rtc'];
 
 const MHz = 1_000_000;
 
@@ -52,14 +53,6 @@ const CLK_RTC_DIV = 0x70;
 const CLK_RTC_SELECTED = 0x74;
 const CLK_SYS_RESUS_CTRL = 0x78;
 const CLK_SYS_RESUS_STATUS = 0x7c;
-const FC0_REF_KHZ = 0x80;
-const FC0_MIN_KHZ = 0x84;
-const FC0_MAX_KHZ = 0x88;
-const FC0_DELAY = 0x8c;
-const FC0_INTERVAL = 0x90;
-const FC0_SRC = 0x94;
-const FC0_STATUS = 0x98;
-const FC0_RESULT = 0x9c;
 const WAKE_EN0 = 0xa0;
 const WAKE_EN1 = 0xa4;
 const SLEEP_EN0 = 0xa8;
@@ -76,41 +69,6 @@ const INTR_CLK_SYS_RESUS = 1 << 0;
 // WAKE_EN·SLEEP_EN은 클록 게이팅 없이 저장만 한다(표 248~251). 정의된 비트가 모두 1인 값이 리셋값이다.
 const CLOCK_EN0_MASK = 0xffffffff;
 const CLOCK_EN1_MASK = 0x7fff;
-
-// FC0 레지스터 필드 폭(표 240~245)과 리셋값
-const FC0_REF_KHZ_MASK = 0xfffff;
-const FC0_KHZ_MASK = 0x1ffffff;
-const FC0_DELAY_MASK = 0x7;
-const FC0_DELAY_RESET = 1;
-const FC0_INTERVAL_MASK = 0xf;
-const FC0_INTERVAL_RESET = 8;
-const FC0_SRC_MASK = 0xff;
-
-// FC0_STATUS 비트(표 246)
-const FC0_STATUS_PASS = 1 << 0;
-const FC0_STATUS_DONE = 1 << 4;
-const FC0_STATUS_FAIL = 1 << 16;
-const FC0_STATUS_SLOW = 1 << 20;
-const FC0_STATUS_FAST = 1 << 24;
-const FC0_STATUS_DIED = 1 << 28;
-
-// FC0_RESULT.KHZ는 [29:5]다(표 247).
-const FC0_RESULT_KHZ_SHIFT = 5;
-
-// FC0_SRC에서 소스 객체를 재는 값(표 245). 이름은 `RPClocks.source()`의 이름이다.
-const FC0_SOURCES: Readonly<Record<number, ClockSourceName>> = {
-  1: 'pllSys',
-  2: 'pllUsb',
-  3: 'rosc',
-  5: 'xosc',
-};
-// FC0_SRC에서 클록 트리의 주파수를 재는 값
-const FC0_CLOCKS: Readonly<Record<number, ClockName>> = {
-  8: 'ref',
-  9: 'sys',
-  10: 'peri',
-  12: 'adc',
-};
 
 // CLK_REF_CTRL
 const CLK_REF_CTRL_SRC_MASK = 0x3;
@@ -157,6 +115,19 @@ const CLK_ADC_CTRL_AUXSRC_PLL_USB = 0x0;
 const CLK_ADC_CTRL_AUXSRC_PLL_SYS = 0x1;
 const CLK_ADC_CTRL_AUXSRC_ROSC = 0x2;
 const CLK_ADC_CTRL_AUXSRC_XOSC = 0x3;
+
+// CLK_RTC_CTRL(표 235). ENABLE·KILL·AUXSRC 위치와 소스 번호는 CLK_ADC_CTRL과 같다.
+const CLK_RTC_CTRL_ENABLE = 1 << 11;
+const CLK_RTC_CTRL_KILL = 1 << 10;
+const CLK_RTC_CTRL_AUXSRC_SHIFT = 5;
+const CLK_RTC_CTRL_AUXSRC_MASK = 0x7;
+const CLK_RTC_CTRL_AUXSRC_PLL_USB = 0x0;
+const CLK_RTC_CTRL_AUXSRC_PLL_SYS = 0x1;
+const CLK_RTC_CTRL_AUXSRC_ROSC = 0x2;
+const CLK_RTC_CTRL_AUXSRC_XOSC = 0x3;
+
+/** 펌웨어가 클록 레지스터를 쓰기 전 clk_rtc(Hz). pico-sdk `clocks_init()`가 PLL_USB 48 MHz를 1024로 나눠 맞추는 값이다. */
+const DEFAULT_CLK_RTC_HZ = 46875;
 
 // CLK_x_DIV: 24.8 fixed point (INT bits 31:8, FRAC bits 7:0)
 const CLK_DIV_INT_SHIFT = 8;
@@ -212,21 +183,13 @@ export class RPClocks extends BasePeripheral implements Peripheral {
     sys: new Set(),
     peri: new Set(),
     adc: new Set(),
+    rtc: new Set(),
   };
   // chip dormant 조정에 참여하는 발진기와 깨우기 요청 판정(IO_BANK0 dormant_wake). 각자 생성자에서 등록한다.
   private readonly dormantOscillators: DormantOscillator[] = [];
   private dormantWakeRequested: () => boolean = () => false;
   // XOSC·ROSC는 생성자에서 registerSource()로 등록한다. PLL은 RP2040의 공개 멤버를 직접 본다.
   private readonly oscillatorSources: Partial<Record<'xosc' | 'rosc', ClockSource>> = {};
-  // 주파수 카운터 FC0. 측정은 FC0_SRC 쓰기 즉시 끝난다.
-  private fc0RefKhz = 0;
-  private fc0MinKhz = 0;
-  private fc0MaxKhz = FC0_KHZ_MASK;
-  private fc0Delay = FC0_DELAY_RESET;
-  private fc0Interval = FC0_INTERVAL_RESET;
-  private fc0Src = 0;
-  private fc0Status = 0;
-  private fc0Result = 0;
   private wakeEn0 = CLOCK_EN0_MASK;
   private wakeEn1 = CLOCK_EN1_MASK;
   private sleepEn0 = CLOCK_EN0_MASK;
@@ -235,6 +198,8 @@ export class RPClocks extends BasePeripheral implements Peripheral {
   private updated = false;
   // 클록 복구(RESUS). 상태와 윈도우 규칙은 모듈이 갖고, 멈춤 판정과 clk_sys 반영은 RPClocks가 맡는다.
   private readonly resus: ClockResus;
+  // 주파수 카운터 FC0(0x80~0x9c)
+  private readonly fc0: ClockFrequencyCounter;
   /** CLOCKS 인터럽트. INTR 비트 0은 RESUSSED의 수준이라 읽기 전용이고, CLEAR로만 내려간다. */
   readonly interrupts: InterruptRegisters;
 
@@ -242,6 +207,7 @@ export class RPClocks extends BasePeripheral implements Peripheral {
     super(rp2040, name);
     // 펌웨어가 클록 레지스터를 쓰기 전 값이다.
     // - ref: 생성 시점의 roscFreq. 리셋 레지스터(SRC=ROSC, DIV=1)와 같은 계산이다.
+    // - rtc 46875 Hz: 리셋 값이 아니다. pico-sdk `clocks_init()`가 clk_rtc를 PLL_USB 48 MHz ÷ 1024로 맞춘다.
     // - sys·peri 125 MHz, adc 48 MHz: 리셋 값이 아니다. pico-sdk `clocks_init()`가 설정하는 값이다
     //   (clk_sys·clk_peri는 PLL_SYS 125 MHz, clk_adc는 PLL_USB 48 MHz). 레지스터를 쓰지 않고
     //   코드를 바로 실행하는 테스트가 SDK 설정 뒤와 같은 속도로 돌게 한다.
@@ -263,11 +229,21 @@ export class RPClocks extends BasePeripheral implements Peripheral {
       refFrequency: () => this.refFreq || this.hz.ref,
       onChange: () => this.resusChanged(),
     });
+    this.fc0 = new ClockFrequencyCounter({
+      source: (sourceName) => this.source(sourceName),
+      frequency: (clockName) => this.hz[clockName],
+    });
   }
 
   // 펌웨어가 클록 레지스터를 쓰기 전 주파수. 생성자 주석을 따른다.
   private initialFrequencies(roscHz: number): Record<ClockName, number> {
-    return { ref: roscHz, sys: 125 * MHz, peri: 125 * MHz, adc: 48 * MHz };
+    return {
+      ref: roscHz,
+      sys: 125 * MHz,
+      peri: 125 * MHz,
+      adc: 48 * MHz,
+      rtc: DEFAULT_CLK_RTC_HZ,
+    };
   }
 
   /**
@@ -295,14 +271,7 @@ export class RPClocks extends BasePeripheral implements Peripheral {
     this.adcDiv = 0x100;
     this.rtcCtrl = 0;
     this.rtcDiv = 0x100;
-    this.fc0RefKhz = 0;
-    this.fc0MinKhz = 0;
-    this.fc0MaxKhz = FC0_KHZ_MASK;
-    this.fc0Delay = FC0_DELAY_RESET;
-    this.fc0Interval = FC0_INTERVAL_RESET;
-    this.fc0Src = 0;
-    this.fc0Status = 0;
-    this.fc0Result = 0;
+    this.fc0.reset();
     this.wakeEn0 = CLOCK_EN0_MASK;
     this.wakeEn1 = CLOCK_EN1_MASK;
     this.sleepEn0 = CLOCK_EN0_MASK;
@@ -331,7 +300,7 @@ export class RPClocks extends BasePeripheral implements Peripheral {
 
   /**
    * PLL·CLOCKS 레지스터와 발진기 주파수로 클록 값을 다시 계산하고 바뀐 클록을 알린다.
-   * - 모든 값을 확정한 뒤 ref → sys → peri → adc 순서로 알린다. 리스너 안의 `frequency()`는 새 값이다.
+   * - 모든 값을 확정한 뒤 ref → sys → peri → adc → rtc 순서로 알린다. 리스너 안의 `frequency()`는 새 값이다.
    * - 계산 결과가 0 Hz이면 마지막 값을 유지한다. 모델링하지 않은 소스이거나 멈춘 클록 생성기다.
    * - 리스너가 예외를 던져도 나머지 리스너를 부르고, 알림을 마친 뒤 첫 예외를 다시 던진다.
    */
@@ -343,6 +312,7 @@ export class RPClocks extends BasePeripheral implements Peripheral {
         sys: this.sysFreq,
         peri: this.periFreq,
         adc: this.adcFreq,
+        rtc: this.rtcFreq,
       });
     } finally {
       // 소스나 선택이 바뀌었으면 클록 복구가 멈춤을 다시 판정한다. 알림 리스너가 던져도 판정은 한다.
@@ -585,38 +555,31 @@ export class RPClocks extends BasePeripheral implements Peripheral {
   }
 
   /**
-   * FC0_SRC를 쓰면 즉시 측정을 끝낸다. 가상 시계로 측정 구간을 흉내 내지 않는다.
-   * - 소스(PLL·XOSC·ROSC)는 `running`이 true일 때만 `frequency`를 잰다. 멈췄으면 DIED다.
-   * - 클록(clk_ref·clk_sys·clk_peri·clk_adc)은 `frequency()`를 잰다. 클록은 마지막 값을 유지하므로 DIED가 아니다.
-   * - 지원하지 않는 값(NULL·rosc_clksrc_ph·GPIN·clk_usb·clk_rtc·범위 밖)은 DIED다(가정).
-   * - RESULT.KHZ는 주파수를 kHz로 내림한 값이고 FRAC은 0이다(가정: 데이터시트에 FRAC 단위가 없다).
+   * clk_rtc 주파수(Hz). 클록 생성기가 멈췄거나 모델링하지 않은 GPIN0·GPIN1 소스면 0이다.
+   * CLK_RTC_DIV는 INT[31:8]·FRAC[7:0]이 모두 있다(표 236). INT가 0이면 2^16으로 나눈다.
    */
-  private measureFrequency(src: number) {
-    let hz: number | null = null;
-    const sourceName = FC0_SOURCES[src];
-    const clockName = FC0_CLOCKS[src];
-    if (sourceName) {
-      const source = this.source(sourceName);
-      hz = source.running ? source.frequency : null;
-    } else if (clockName) {
-      hz = this.hz[clockName];
+  get rtcFreq() {
+    if (!(this.rtcCtrl & CLK_RTC_CTRL_ENABLE) || this.rtcCtrl & CLK_RTC_CTRL_KILL) {
+      return 0;
     }
-    if (hz === null) {
-      this.fc0Result = 0;
-      this.fc0Status = FC0_STATUS_DONE | FC0_STATUS_DIED | FC0_STATUS_FAIL;
-      return;
+    let sourceFreq;
+    switch ((this.rtcCtrl >>> CLK_RTC_CTRL_AUXSRC_SHIFT) & CLK_RTC_CTRL_AUXSRC_MASK) {
+      case CLK_RTC_CTRL_AUXSRC_PLL_USB:
+        sourceFreq = this.source('pllUsb').frequency;
+        break;
+      case CLK_RTC_CTRL_AUXSRC_PLL_SYS:
+        sourceFreq = this.source('pllSys').frequency;
+        break;
+      case CLK_RTC_CTRL_AUXSRC_ROSC:
+        sourceFreq = this.source('rosc').frequency;
+        break;
+      case CLK_RTC_CTRL_AUXSRC_XOSC:
+        sourceFreq = this.source('xosc').frequency;
+        break;
+      default:
+        return 0;
     }
-    const khz = Math.floor(hz / 1000) & FC0_KHZ_MASK;
-    this.fc0Result = khz << FC0_RESULT_KHZ_SHIFT;
-    let status = FC0_STATUS_DONE;
-    if (khz > this.fc0MaxKhz) {
-      status |= FC0_STATUS_FAST | FC0_STATUS_FAIL;
-    } else if (khz < this.fc0MinKhz) {
-      status |= FC0_STATUS_SLOW | FC0_STATUS_FAIL;
-    } else {
-      status |= FC0_STATUS_PASS;
-    }
-    this.fc0Status = status;
+    return sourceFreq / clockDivisor(this.rtcDiv);
   }
 
   /**
@@ -719,6 +682,9 @@ export class RPClocks extends BasePeripheral implements Peripheral {
   }
 
   readUint32(offset: number) {
+    if (this.fc0.contains(offset)) {
+      return this.fc0.read(offset);
+    }
     switch (offset) {
       case CLK_GPOUT0_CTRL:
         return this.gpout0Ctrl & 0b100110001110111100000;
@@ -797,27 +763,15 @@ export class RPClocks extends BasePeripheral implements Peripheral {
         return this.wakeEn0;
       case ENABLED1:
         return this.wakeEn1;
-      case FC0_REF_KHZ:
-        return this.fc0RefKhz;
-      case FC0_MIN_KHZ:
-        return this.fc0MinKhz;
-      case FC0_MAX_KHZ:
-        return this.fc0MaxKhz;
-      case FC0_DELAY:
-        return this.fc0Delay;
-      case FC0_INTERVAL:
-        return this.fc0Interval;
-      case FC0_SRC:
-        return this.fc0Src;
-      case FC0_STATUS:
-        return this.fc0Status;
-      case FC0_RESULT:
-        return this.fc0Result;
     }
     return super.readUint32(offset);
   }
 
   writeUint32(offset: number, value: number): void {
+    if (this.fc0.contains(offset)) {
+      this.fc0.write(offset, value);
+      return;
+    }
     switch (offset) {
       case CLK_GPOUT0_CTRL:
         this.gpout0Ctrl = value;
@@ -887,9 +841,11 @@ export class RPClocks extends BasePeripheral implements Peripheral {
         break;
       case CLK_RTC_CTRL:
         this.rtcCtrl = value;
+        this.update();
         break;
       case CLK_RTC_DIV:
         this.rtcDiv = value;
+        this.update();
         break;
       case CLK_SYS_RESUS_CTRL:
         this.resus.write(value);
@@ -912,28 +868,6 @@ export class RPClocks extends BasePeripheral implements Peripheral {
       case ENABLED1:
       case CLOCKS_INTR:
       case CLOCKS_INTS:
-        break; /* RO */
-      case FC0_REF_KHZ:
-        this.fc0RefKhz = value & FC0_REF_KHZ_MASK;
-        break;
-      case FC0_MIN_KHZ:
-        this.fc0MinKhz = value & FC0_KHZ_MASK;
-        break;
-      case FC0_MAX_KHZ:
-        this.fc0MaxKhz = value & FC0_KHZ_MASK;
-        break;
-      case FC0_DELAY:
-        this.fc0Delay = value & FC0_DELAY_MASK;
-        break;
-      case FC0_INTERVAL:
-        this.fc0Interval = value & FC0_INTERVAL_MASK;
-        break;
-      case FC0_SRC:
-        this.fc0Src = value & FC0_SRC_MASK;
-        this.measureFrequency(this.fc0Src);
-        break;
-      case FC0_STATUS:
-      case FC0_RESULT:
         break; /* RO */
       default:
         super.writeUint32(offset, value);

@@ -1,293 +1,36 @@
+// RPClocks의 변경 통지(onChange)와 주파수를 받아 쓰는 소비자를 확인한다: onChange 콜백, 호환 API, SysTick·tick 생성기 같은 소비자, clk_peri를 쓰는 UART 보율.
+// 경계: 레지스터 조합이 만드는 주파수 값은 clocks-frequency.spec.ts에 둔다.
 import { describe, expect, it } from 'vitest';
+import {
+  CLK_REF_CTRL,
+  CLK_REF_DIV,
+  CLK_SYS_CTRL,
+  CLK_SYS_DIV,
+  CLK_PERI_CTRL,
+  CLK_ADC_CTRL,
+  CLK_RTC_CTRL,
+  UART0_BASE,
+  UARTIBRD,
+  UARTFBRD,
+  UARTLCR_H,
+  MHz,
+  CLK_REF_SRC_XOSC,
+  CLK_SYS_SRC_AUX,
+  CLK_SYS_AUXSRC_PLL_SYS,
+  CLK_SYS_AUXSRC_XOSC,
+  CLK_PERI_ENABLE,
+  CLK_PERI_AUXSRC_CLK_SYS,
+  CLK_PERI_AUXSRC_PLL_USB,
+  CLK_PERI_AUXSRC_ROSC,
+  CLK_RTC_ENABLE,
+  CLK_RTC_AUXSRC_XOSC,
+  CLK_ADC_ENABLE,
+  CLK_ADC_AUXSRC_XOSC,
+  sys200,
+  usb48,
+} from '../../test-utils/clocks-test-utils.js';
 import { MockClock } from '../clock/mock-clock.js';
 import { RP2040 } from '../rp2040.js';
-
-const CLOCKS_BASE = 0x40008000;
-const CLK_REF_CTRL = CLOCKS_BASE + 0x30;
-const CLK_REF_DIV = CLOCKS_BASE + 0x34;
-const CLK_SYS_CTRL = CLOCKS_BASE + 0x3c;
-const CLK_SYS_DIV = CLOCKS_BASE + 0x40;
-const CLK_PERI_CTRL = CLOCKS_BASE + 0x48;
-const CLK_ADC_CTRL = CLOCKS_BASE + 0x60;
-const CLK_ADC_DIV = CLOCKS_BASE + 0x64;
-
-const PLL_SYS_BASE = 0x40028000;
-const PLL_USB_BASE = 0x4002c000;
-// PLL register offsets
-const PLL_CS = 0x00;
-const PLL_PWR = 0x04;
-const PLL_FBDIV_INT = 0x08;
-const PLL_PRIM = 0x0c;
-
-const UART0_BASE = 0x40034000;
-const UARTIBRD = UART0_BASE + 0x24;
-const UARTFBRD = UART0_BASE + 0x28;
-
-const MHz = 1_000_000;
-
-/** CLK_REF_CTRL.SRC = xosc_clksrc */
-const CLK_REF_SRC_XOSC = 0x2;
-/** CLK_SYS_CTRL.SRC = clksrc_clk_sys_aux */
-const CLK_SYS_SRC_AUX = 0x1;
-/** CLK_SYS_CTRL.AUXSRC = clksrc_pll_sys */
-const CLK_SYS_AUXSRC_PLL_SYS = 0x0 << 5;
-/** CLK_SYS_CTRL.AUXSRC = xosc_clksrc */
-const CLK_SYS_AUXSRC_XOSC = 0x3 << 5;
-/** CLK_SYS_CTRL.AUXSRC = clksrc_gpin0 */
-const CLK_SYS_AUXSRC_GPIN0 = 0x4 << 5;
-/** CLK_PERI_CTRL.ENABLE */
-const CLK_PERI_ENABLE = 1 << 11;
-/** CLK_PERI_CTRL.KILL */
-const CLK_PERI_KILL = 1 << 10;
-/** CLK_PERI_CTRL.AUXSRC = clk_sys */
-const CLK_PERI_AUXSRC_CLK_SYS = 0x0 << 5;
-/** CLK_PERI_CTRL.AUXSRC = clksrc_pll_usb */
-const CLK_PERI_AUXSRC_PLL_USB = 0x2 << 5;
-/** CLK_PERI_CTRL.AUXSRC = rosc_clksrc_ph */
-const CLK_PERI_AUXSRC_ROSC = 0x3 << 5;
-/** CLK_ADC_CTRL.ENABLE */
-const CLK_ADC_ENABLE = 1 << 11;
-/** CLK_ADC_CTRL.KILL */
-const CLK_ADC_KILL = 1 << 10;
-/** CLK_ADC_CTRL.AUXSRC = clksrc_pll_usb */
-const CLK_ADC_AUXSRC_PLL_USB = 0x0 << 5;
-/** CLK_ADC_CTRL.AUXSRC = clksrc_pll_sys */
-const CLK_ADC_AUXSRC_PLL_SYS = 0x1 << 5;
-/** CLK_ADC_CTRL.AUXSRC = rosc_clksrc_ph */
-const CLK_ADC_AUXSRC_ROSC = 0x2 << 5;
-/** CLK_ADC_CTRL.AUXSRC = xosc_clksrc */
-const CLK_ADC_AUXSRC_XOSC = 0x3 << 5;
-/** CLK_ADC_CTRL.AUXSRC = clksrc_gpin0 */
-const CLK_ADC_AUXSRC_GPIN0 = 0x4 << 5;
-/** CLK_ADC_CTRL.AUXSRC = clksrc_gpin1 */
-const CLK_ADC_AUXSRC_GPIN1 = 0x5 << 5;
-
-/** Configures a PLL the way pico-sdk's `pll_init()` does. PD·VCOPD를 꺼야 PLL이 주파수를 낸다. */
-function initPll(
-  rp2040: RP2040,
-  base: number,
-  { refdiv = 1, fbdiv = 125, postdiv1 = 6, postdiv2 = 2 } = {},
-) {
-  rp2040.writeUint32(base + PLL_PWR, 0);
-  rp2040.writeUint32(base + PLL_CS, refdiv);
-  rp2040.writeUint32(base + PLL_FBDIV_INT, fbdiv);
-  rp2040.writeUint32(base + PLL_PRIM, (postdiv1 << 16) | (postdiv2 << 12));
-}
-
-/**
- * Configures PLL_SYS, then points clk_ref at the crystal and clk_sys at PLL_SYS, as
- * `clocks_init()` / `set_sys_clock_khz()` do.
- */
-function setSysClock(rp2040: RP2040, pllConfig = {}) {
-  initPll(rp2040, PLL_SYS_BASE, pllConfig);
-  rp2040.writeUint32(CLK_REF_CTRL, CLK_REF_SRC_XOSC);
-  rp2040.writeUint32(CLK_SYS_CTRL, CLK_SYS_SRC_AUX | CLK_SYS_AUXSRC_PLL_SYS);
-}
-
-/** clk_sys를 200 MHz로 둔다. 12 MHz / 1 * 100 / (6 * 1). arduino-pico의 Pico 기본값이다. */
-const sys200 = (rp2040: RP2040) => setSysClock(rp2040, { fbdiv: 100, postdiv1: 6, postdiv2: 1 });
-/** PLL_USB를 pico-sdk clocks_init()처럼 48 MHz로 둔다. 12 / 1 * 40 / (5 * 2). */
-const usb48 = (rp2040: RP2040) =>
-  initPll(rp2040, PLL_USB_BASE, { fbdiv: 40, postdiv1: 5, postdiv2: 2 });
-
-describe('RPClocks: 기본값', () => {
-  it('펌웨어가 클록 레지스터를 쓰기 전에는 ref 6.5 MHz, sys·peri 125 MHz, adc 48 MHz다', () => {
-    const { clocks } = new RP2040(new MockClock());
-    expect(clocks.frequency('ref')).toEqual(6.5 * MHz);
-    expect(clocks.frequency('sys')).toEqual(125 * MHz);
-    expect(clocks.frequency('peri')).toEqual(125 * MHz);
-    expect(clocks.frequency('adc')).toEqual(48 * MHz);
-  });
-});
-
-describe('RPClocks: 레지스터 상태별 주파수', () => {
-  it.each([
-    { state: 'PLL_SYS 200 MHz', setup: sys200, hz: 200 * MHz },
-    {
-      state: 'CLK_SYS_DIV 2.5',
-      setup: (rp2040: RP2040) => {
-        setSysClock(rp2040);
-        rp2040.writeUint32(CLK_SYS_DIV, (2 << 8) | 128);
-      },
-      hz: 50 * MHz,
-    },
-    {
-      state: 'CLK_SYS_DIV INT 0(2^16 분주)',
-      setup: (rp2040: RP2040) => {
-        setSysClock(rp2040);
-        rp2040.writeUint32(CLK_SYS_DIV, 0);
-      },
-      hz: (125 * MHz) / 0x10000,
-    },
-    {
-      state: 'AUXSRC xosc',
-      setup: (rp2040: RP2040) =>
-        rp2040.writeUint32(CLK_SYS_CTRL, CLK_SYS_SRC_AUX | CLK_SYS_AUXSRC_XOSC),
-      hz: 12 * MHz,
-    },
-    {
-      state: 'SRC clk_ref(xosc / 2)',
-      setup: (rp2040: RP2040) => {
-        rp2040.writeUint32(CLK_REF_CTRL, CLK_REF_SRC_XOSC);
-        rp2040.writeUint32(CLK_REF_DIV, 2 << 8);
-        rp2040.writeUint32(CLK_SYS_CTRL, 0);
-      },
-      hz: 6 * MHz,
-    },
-    {
-      state: '모델링하지 않은 GPIN0(마지막 값 유지)',
-      setup: (rp2040: RP2040) => {
-        sys200(rp2040);
-        rp2040.writeUint32(CLK_SYS_CTRL, CLK_SYS_SRC_AUX | CLK_SYS_AUXSRC_GPIN0);
-      },
-      hz: 200 * MHz,
-    },
-  ])('clk_sys: $state → $hz Hz', ({ setup, hz }) => {
-    const rp2040 = new RP2040(new MockClock());
-    setup(rp2040);
-    expect(rp2040.clocks.frequency('sys')).toEqual(hz);
-  });
-
-  // clk_peri = clk_sys 200 MHz. 마지막 값 유지 행은 PLL_USB 48 MHz를 골라, 다시 계산했으면 48 MHz가 되게 한다.
-  const peri200 = (rp2040: RP2040) => {
-    usb48(rp2040);
-    sys200(rp2040);
-    rp2040.writeUint32(CLK_PERI_CTRL, CLK_PERI_ENABLE | CLK_PERI_AUXSRC_CLK_SYS);
-  };
-
-  it.each([
-    { state: 'AUXSRC clk_sys(200 MHz)', setup: peri200, hz: 200 * MHz },
-    {
-      state: 'AUXSRC PLL_USB',
-      setup: (rp2040: RP2040) => {
-        usb48(rp2040);
-        sys200(rp2040);
-        rp2040.writeUint32(CLK_PERI_CTRL, CLK_PERI_ENABLE | CLK_PERI_AUXSRC_PLL_USB);
-      },
-      hz: 48 * MHz,
-    },
-    {
-      state: 'clk_sys 200 MHz에서 ENABLE을 끄고 PLL_USB 선택(마지막 값 유지)',
-      setup: (rp2040: RP2040) => {
-        peri200(rp2040);
-        rp2040.writeUint32(CLK_PERI_CTRL, CLK_PERI_AUXSRC_PLL_USB);
-      },
-      hz: 200 * MHz,
-    },
-    {
-      state: 'clk_sys 200 MHz에서 KILL을 켜고 PLL_USB 선택(마지막 값 유지)',
-      setup: (rp2040: RP2040) => {
-        peri200(rp2040);
-        rp2040.writeUint32(
-          CLK_PERI_CTRL,
-          CLK_PERI_ENABLE | CLK_PERI_KILL | CLK_PERI_AUXSRC_PLL_USB,
-        );
-      },
-      hz: 200 * MHz,
-    },
-  ])('clk_peri: $state → $hz Hz', ({ setup, hz }) => {
-    const rp2040 = new RP2040(new MockClock());
-    setup(rp2040);
-    expect(rp2040.clocks.frequency('peri')).toEqual(hz);
-  });
-
-  // PLL_USB 48 MHz 행은 기본값 48 MHz와 구분하려고 XOSC 12 MHz를 거친다.
-  // 마지막 값 유지 행은 시작 소스(XOSC 또는 ROSC)와 다른 소스를 골라, 다시 계산했으면 값이 달라지게 한다.
-  // GPIN 행은 ROSC에서 시작하고 ROSC 주파수를 바꿔 다시 계산한다. GPIN을 ROSC·XOSC로 잘못 계산하면 값이 달라진다.
-  const adcXosc = (rp2040: RP2040) =>
-    rp2040.writeUint32(CLK_ADC_CTRL, CLK_ADC_ENABLE | CLK_ADC_AUXSRC_XOSC);
-
-  it.each([
-    { state: 'AUXSRC XOSC', setup: adcXosc, hz: 12 * MHz },
-    {
-      state: 'AUXSRC PLL_USB 48 MHz',
-      setup: (rp2040: RP2040) => {
-        usb48(rp2040);
-        adcXosc(rp2040);
-        rp2040.writeUint32(CLK_ADC_CTRL, CLK_ADC_ENABLE | CLK_ADC_AUXSRC_PLL_USB);
-      },
-      hz: 48 * MHz,
-    },
-    {
-      state: 'AUXSRC PLL_SYS 200 MHz',
-      setup: (rp2040: RP2040) => {
-        sys200(rp2040);
-        rp2040.writeUint32(CLK_ADC_CTRL, CLK_ADC_ENABLE | CLK_ADC_AUXSRC_PLL_SYS);
-      },
-      hz: 200 * MHz,
-    },
-    {
-      state: 'AUXSRC ROSC',
-      setup: (rp2040: RP2040) =>
-        rp2040.writeUint32(CLK_ADC_CTRL, CLK_ADC_ENABLE | CLK_ADC_AUXSRC_ROSC),
-      hz: 6.5 * MHz,
-    },
-    {
-      state: 'PLL_USB 48 MHz에서 DIV INT 2',
-      setup: (rp2040: RP2040) => {
-        usb48(rp2040);
-        rp2040.writeUint32(CLK_ADC_DIV, 2 << 8);
-        rp2040.writeUint32(CLK_ADC_CTRL, CLK_ADC_ENABLE | CLK_ADC_AUXSRC_PLL_USB);
-      },
-      hz: 24 * MHz,
-    },
-    {
-      state: 'PLL_USB 48 MHz에서 DIV에 INT 2와 INT 밖 비트 10·7',
-      setup: (rp2040: RP2040) => {
-        usb48(rp2040);
-        rp2040.writeUint32(CLK_ADC_DIV, (2 << 8) | (1 << 10) | 0x80);
-        rp2040.writeUint32(CLK_ADC_CTRL, CLK_ADC_ENABLE | CLK_ADC_AUXSRC_PLL_USB);
-      },
-      hz: 24 * MHz,
-    },
-    {
-      state: 'XOSC 12 MHz에서 DIV INT 2를 쓰면 바로 다시 계산',
-      setup: (rp2040: RP2040) => {
-        adcXosc(rp2040);
-        rp2040.writeUint32(CLK_ADC_DIV, 2 << 8);
-      },
-      hz: 6 * MHz,
-    },
-    {
-      state: 'XOSC 12 MHz에서 ENABLE을 끄고 ROSC 선택(마지막 값 유지)',
-      setup: (rp2040: RP2040) => {
-        adcXosc(rp2040);
-        rp2040.writeUint32(CLK_ADC_CTRL, CLK_ADC_AUXSRC_ROSC);
-      },
-      hz: 12 * MHz,
-    },
-    {
-      state: 'XOSC 12 MHz에서 KILL을 켜고 ROSC 선택(마지막 값 유지)',
-      setup: (rp2040: RP2040) => {
-        adcXosc(rp2040);
-        rp2040.writeUint32(CLK_ADC_CTRL, CLK_ADC_ENABLE | CLK_ADC_KILL | CLK_ADC_AUXSRC_ROSC);
-      },
-      hz: 12 * MHz,
-    },
-    {
-      state: 'ROSC 6.5 MHz에서 모델링하지 않은 GPIN0을 고른 뒤 ROSC 7 MHz(마지막 값 유지)',
-      setup: (rp2040: RP2040) => {
-        rp2040.writeUint32(CLK_ADC_CTRL, CLK_ADC_ENABLE | CLK_ADC_AUXSRC_ROSC);
-        rp2040.writeUint32(CLK_ADC_CTRL, CLK_ADC_ENABLE | CLK_ADC_AUXSRC_GPIN0);
-        rp2040.roscFreq = 7 * MHz;
-      },
-      hz: 6.5 * MHz,
-    },
-    {
-      state: 'ROSC 6.5 MHz에서 모델링하지 않은 GPIN1을 고른 뒤 ROSC 7 MHz(마지막 값 유지)',
-      setup: (rp2040: RP2040) => {
-        rp2040.writeUint32(CLK_ADC_CTRL, CLK_ADC_ENABLE | CLK_ADC_AUXSRC_ROSC);
-        rp2040.writeUint32(CLK_ADC_CTRL, CLK_ADC_ENABLE | CLK_ADC_AUXSRC_GPIN1);
-        rp2040.roscFreq = 7 * MHz;
-      },
-      hz: 6.5 * MHz,
-    },
-  ])('clk_adc: $state → $hz Hz', ({ setup, hz }) => {
-    const rp2040 = new RP2040(new MockClock());
-    setup(rp2040);
-    expect(rp2040.clocks.frequency('adc')).toEqual(hz);
-  });
-});
 
 describe('RPClocks: onChange', () => {
   // clk_ref = xosc 12 MHz, clk_sys = clk_ref, clk_peri = clk_sys로 맞춘다. CLK_REF_DIV 하나로 셋이 함께 바뀐다.
@@ -460,6 +203,14 @@ describe('RPClocks: onChange', () => {
     expect(calls).toEqual([[12 * MHz, 48 * MHz]]);
   });
 
+  it('clk_rtc가 바뀌면 rtc 리스너에 새 값과 이전 값을 알린다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    const calls: Array<[number, number]> = [];
+    rp2040.clocks.onChange('rtc', (hz, oldHz) => calls.push([hz, oldHz]));
+    rp2040.writeUint32(CLK_RTC_CTRL, CLK_RTC_ENABLE | CLK_RTC_AUXSRC_XOSC);
+    expect(calls).toEqual([[12 * MHz, 46875]]);
+  });
+
   it('해제 함수를 부른 뒤에는 알리지 않는다', () => {
     const rp2040 = new RP2040(new MockClock());
     let calls = 0;
@@ -494,39 +245,6 @@ describe('RPClocks: onChange', () => {
     removeB = clocks.onChange('sys', () => calls.push('B'));
     rp2040.writeUint32(CLK_SYS_CTRL, CLK_SYS_SRC_AUX | CLK_SYS_AUXSRC_XOSC); // 125 → 12 MHz
     expect(calls).toEqual(['A', 'C']);
-  });
-});
-
-describe('RPClocks: 발진기 주파수 변경', () => {
-  it('클록 레지스터를 쓰기 전 xoscFreq를 바꾸면 sys는 125 MHz로 남고 알림이 없다가, 첫 재계산에 반영된다', () => {
-    const rp2040 = new RP2040(new MockClock());
-    let calls = 0;
-    rp2040.clocks.onChange('sys', () => calls++);
-    rp2040.xoscFreq = 16 * MHz;
-    expect(rp2040.clocks.frequency('sys')).toEqual(125 * MHz);
-    expect(calls).toEqual(0);
-    rp2040.writeUint32(CLK_SYS_CTRL, CLK_SYS_SRC_AUX | CLK_SYS_AUXSRC_XOSC);
-    expect(rp2040.clocks.frequency('sys')).toEqual(16 * MHz);
-  });
-
-  it('클록 레지스터를 쓴 뒤 xoscFreq를 바꾸면 다시 계산하고 알린다', () => {
-    const rp2040 = new RP2040(new MockClock());
-    sys200(rp2040);
-    const calls: Array<[number, number]> = [];
-    rp2040.clocks.onChange('sys', (hz, oldHz) => calls.push([hz, oldHz]));
-    rp2040.xoscFreq = 6 * MHz;
-    expect(rp2040.clocks.frequency('sys')).toEqual(100 * MHz);
-    expect(calls).toEqual([[100 * MHz, 200 * MHz]]);
-  });
-
-  it('클록 레지스터를 쓴 뒤 roscFreq를 바꾸면 ROSC에서 오는 clk_ref를 다시 계산하고 알린다', () => {
-    const rp2040 = new RP2040(new MockClock());
-    rp2040.writeUint32(CLK_REF_CTRL, 0); // SRC = rosc_clksrc_ph
-    const calls: Array<[number, number]> = [];
-    rp2040.clocks.onChange('ref', (hz, oldHz) => calls.push([hz, oldHz]));
-    rp2040.roscFreq = 6 * MHz;
-    expect(rp2040.clocks.frequency('ref')).toEqual(6 * MHz);
-    expect(calls).toEqual([[6 * MHz, 6.5 * MHz]]);
   });
 });
 
@@ -651,10 +369,30 @@ describe('RPClocks: clk_peri와 UART', () => {
     // uart_init(uart0, 115200) against a 48 MHz clk_peri: 48e6 / (16 * 115200) = 26.0417
     rp2040.writeUint32(UARTIBRD, 26);
     rp2040.writeUint32(UARTFBRD, 3);
+    rp2040.writeUint32(UARTLCR_H, 0); // pico-sdk처럼 더미 LCR_H 쓰기로 분주기를 반영한다
     const seen: number[] = [];
     rp2040.uart[0].onBaudRateChange = (baudRate) => seen.push(baudRate);
     rp2040.writeUint32(CLK_PERI_CTRL, CLK_PERI_ENABLE | CLK_PERI_AUXSRC_PLL_USB);
     expect(seen).toEqual([115177]); // 48e6 / (26.046875 * 16), rounded
+  });
+
+  it('수신 시간 초과 대기 중에 clk_peri가 바뀌면 남은 시간이 새 주파수를 따른다', () => {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    usb48(rp2040);
+    rp2040.writeUint32(UARTIBRD, 26);
+    rp2040.writeUint32(UARTFBRD, 3);
+    rp2040.writeUint32(UARTLCR_H, 0x70);
+    rp2040.writeUint32(UART0_BASE + 0x30, 0x301); // UARTEN, TXE, RXE
+    const uart = rp2040.uart[0];
+    const rtris = () => rp2040.readUint32(UART0_BASE + 0x3c) & (1 << 6);
+    uart.feedByte(0x41);
+    // 기본 clk_peri(clk_sys)로는 32비트가 약 106 µs다. 바꾼 뒤 48 MHz에서는 약 277.8 µs다.
+    rp2040.writeUint32(CLK_PERI_CTRL, CLK_PERI_ENABLE | CLK_PERI_AUXSRC_PLL_USB);
+    clock.advance(277);
+    expect(rtris()).toBe(0);
+    clock.advance(1);
+    expect(rtris()).toBe(1 << 6);
   });
 
   it('펌웨어가 분주기를 설정하지 않은 UART에는 알리지 않는다', () => {
@@ -664,32 +402,5 @@ describe('RPClocks: clk_peri와 UART', () => {
     rp2040.uart[0].onBaudRateChange = () => calls++;
     rp2040.writeUint32(CLK_PERI_CTRL, CLK_PERI_ENABLE | CLK_PERI_AUXSRC_PLL_USB);
     expect(calls).toEqual(0);
-  });
-});
-
-describe('RPClocks: *_DIV 레지스터 읽기', () => {
-  const CLK_RTC_DIV = CLOCKS_BASE + 0x70;
-
-  it('CLK_REF_DIV 리셋 값으로 INT=1(0x100)을 읽는다', () => {
-    const rp2040 = new RP2040(new MockClock());
-    expect(rp2040.readUint32(CLK_REF_DIV)).toEqual(0x100);
-  });
-
-  it('CLK_REF_DIV에 쓴 INT 필드(비트 9:8)를 다시 읽는다', () => {
-    const rp2040 = new RP2040(new MockClock());
-    rp2040.writeUint32(CLK_REF_DIV, 0x200);
-    expect(rp2040.readUint32(CLK_REF_DIV)).toEqual(0x200);
-  });
-
-  it('CLK_ADC_DIV에 쓴 INT 필드(비트 9:8)를 다시 읽는다', () => {
-    const rp2040 = new RP2040(new MockClock());
-    rp2040.writeUint32(CLK_ADC_DIV, 0x2ff);
-    expect(rp2040.readUint32(CLK_ADC_DIV)).toEqual(0x200);
-  });
-
-  it('CLK_RTC_DIV에 쓴 INT(31:8)와 FRAC(7:0)을 다시 읽는다', () => {
-    const rp2040 = new RP2040(new MockClock());
-    rp2040.writeUint32(CLK_RTC_DIV, 0x12345);
-    expect(rp2040.readUint32(CLK_RTC_DIV)).toEqual(0x12345);
   });
 });

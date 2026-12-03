@@ -6,7 +6,7 @@
 
 changeset 작성 규칙은 [CONTRIBUTING.md의 변경 기록](../CONTRIBUTING.md#변경-기록)을 따른다. `pnpm changeset version`은 패키지 버전과 `CHANGELOG.md`를 적용한다.
 
-현재 `.changeset/`에는 major 2개와 patch 1개가 있다. `pnpm changeset status`로 확인한 다음 버전은 `1.4.3`에서 `2.0.0`이다. 첫 게시 버전도 `2.0.0`이 된다.
+`2.0.0`은 로컬에서 수동 게시했다. 다음 버전은 `pnpm changeset status`로 확인한다.
 
 ## 배포 전 검증
 
@@ -47,9 +47,13 @@ git push origin v2.0.0
 
 trusted publisher는 npmjs.com의 `@cp949/rp2040js` 설정에 저장소 `cp949/rp2040js`와 워크플로 파일 `release.yml`로 등록한다. 워크플로 파일 이름을 바꾸면 등록도 바꾼다.
 
+등록은 `npm trust github @cp949/rp2040js --file release.yml --repo cp949/rp2040js --allow-publish --yes --otp=<코드>`로 하고, `npm trust list @cp949/rp2040js`로 확인한다. 등록했고 `npm trust list`로 확인했다. 태그 배포는 아직 실행하지 않았다. `v2.0.0` 태그는 같은 버전이 이미 게시돼 있어 달지 않는다.
+
 ### 수동 배포
 
-trusted publisher를 등록하기 전의 첫 게시는 로컬에서 한다. 배포 전 검증을 마친 뒤 실행한다. 계정에 2단계 인증이 켜져 있으면 OTP를 입력한다.
+trusted publisher를 등록하기 전의 첫 게시는 로컬에서 한다(`2.0.0`이 이 방식이었다). 배포 전 검증을 마친 뒤 실행한다. 계정에 2단계 인증이 켜져 있으면 OTP를 입력한다.
+
+pnpm은 작업 트리가 깨끗하고 브랜치가 `main`이어야 게시한다. 다른 untracked 파일이 있으면 `--no-git-checks`를 붙인다. 게시 대상은 `package.json`의 `files`가 정하므로 untracked 파일은 tarball에 들어가지 않는다.
 
 ```sh
 pnpm --filter @cp949/rp2040js publish

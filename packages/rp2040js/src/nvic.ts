@@ -167,7 +167,7 @@ export class Nvic {
         }
       }
     }
-    return result;
+    return result >>> 0;
   }
 
   writeIpr(regIndex: number, value: number) {
@@ -393,12 +393,13 @@ export class Nvic {
     // ISRPENDING은 enable된 외부 IRQ의 pending만 센다(가정: VECTPENDING과 같이 enable을 반영한다).
     const isrPending = (this.irqPending & this.irqEnabled) !== 0;
     return (
-      (this.nmiPending ? ICSR_NMIPENDSET : 0) |
-      (this.pendSvPending ? ICSR_PENDSVSET : 0) |
-      (this.sysTickPending ? ICSR_PENDSTSET : 0) |
-      (isrPending ? ICSR_ISRPENDING : 0) |
-      (this.highestPending() << ICSR_VECTPENDING_SHIFT) |
-      (vectActive & ICSR_VECT_MASK)
+      ((this.nmiPending ? ICSR_NMIPENDSET : 0) |
+        (this.pendSvPending ? ICSR_PENDSVSET : 0) |
+        (this.sysTickPending ? ICSR_PENDSTSET : 0) |
+        (isrPending ? ICSR_ISRPENDING : 0) |
+        (this.highestPending() << ICSR_VECTPENDING_SHIFT) |
+        (vectActive & ICSR_VECT_MASK)) >>>
+      0
     );
   }
 

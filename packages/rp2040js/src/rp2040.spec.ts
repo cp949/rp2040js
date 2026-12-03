@@ -328,11 +328,11 @@ describe('RP2040', () => {
       for (let reg = 0; reg < 5; reg++) {
         rp2040.writeUint32(0xe000e400 + reg * 4, 0x40404040);
       }
-      rp2040.writeUint32(0xe000e414, 0xc0c08040 | 0);
-      rp2040.writeUint32(0xe000e418, 0xc0c0c0c0 | 0);
-      rp2040.writeUint32(0xe000e41c, 0xc0c0c0c0 | 0);
+      rp2040.writeUint32(0xe000e414, 0xc0c08040);
+      rp2040.writeUint32(0xe000e418, 0xc0c0c0c0);
+      rp2040.writeUint32(0xe000e41c, 0xc0c0c0c0);
       // IPR5는 IRQ 20(우선순위 1), 21(2), 22·23(3)이다
-      expect(rp2040.readUint32(0xe000e414)).toEqual(0xc0c08040 | 0);
+      expect(rp2040.readUint32(0xe000e414)).toEqual(0xc0c08040);
     });
   });
 });

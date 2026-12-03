@@ -30,14 +30,14 @@
 
 ## 주변장치별 조건
 
-| 주변장치 | 채널                 | 레벨 조건                                                                                                 |
-| -------- | -------------------- | --------------------------------------------------------------------------------------------------------- |
-| SPI      | TX, RX               | `SSE`와 `TXDMAE`가 켜지고 TX FIFO가 차지 않음. `SSE`와 `RXDMAE`가 켜지고 RX FIFO가 비지 않음.             |
-| UART     | TX, RX               | UART가 켜지고 `TXDMAE`가 켜지고 TX FIFO가 차지 않음. UART가 켜지고 `RXDMAE`가 켜지고 RX FIFO가 비지 않음. |
-| PIO      | 상태 머신마다 TX, RX | TX FIFO가 차지 않음. RX FIFO가 비지 않음. enable 비트는 보지 않는다.                                      |
-| I2C      | TX, RX               | `TDMAE`가 켜지고 TX FIFO 수준이 `IC_DMA_TDLR` 이하. `RDMAE`가 켜지고 RX FIFO 수준이 `IC_DMA_RDLR`보다 큼. |
-| ADC      | DREQ_ADC             | `FCS.DREQ_EN`이 켜지고 FIFO 수준이 `FCS.THRESH` 이상(§4.9.6).                                             |
-| PWM      | 슬라이스마다 WRAP    | 레벨 없음. wrap마다 `pulse()`(§4.5.2.7).                                                                  |
+| 주변장치 | 채널                 | 레벨 조건                                                                                                                 |
+| -------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| SPI      | TX, RX               | `SSE`와 `TXDMAE`가 켜지고 TX FIFO가 차지 않음. `SSE`와 `RXDMAE`가 켜지고 RX FIFO가 비지 않음.                             |
+| UART     | TX, RX               | UART가 켜지고 `TXDMAE`가 켜지고 TX FIFO가 차지 않음. UART가 켜지고 `RXDMAE`가 켜지고 RX FIFO가 비지 않음.                 |
+| PIO      | 상태 머신마다 TX, RX | TX FIFO가 차지 않음. RX FIFO가 비지 않음. enable 비트는 보지 않는다. 갱신은 `PioFifoPair`가 맡는다([22](22-pio-fifo.md)). |
+| I2C      | TX, RX               | `TDMAE`가 켜지고 TX FIFO 수준이 `IC_DMA_TDLR` 이하. `RDMAE`가 켜지고 RX FIFO 수준이 `IC_DMA_RDLR`보다 큼.                 |
+| ADC      | DREQ_ADC             | `FCS.DREQ_EN`이 켜지고 FIFO 수준이 `FCS.THRESH` 이상(§4.9.6).                                                             |
+| PWM      | 슬라이스마다 WRAP    | 레벨 없음. wrap마다 `pulse()`(§4.5.2.7).                                                                                  |
 
 - `DREQ_XIP_STREAM`, `DREQ_XIP_SSITX`, `DREQ_XIP_SSIRX`는 모델에 내는 주변장치가 없다.
 - SPI와 UART의 버스트 요청(BREQ)과 DMACLR은 모델링하지 않는다.

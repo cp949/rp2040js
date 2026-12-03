@@ -134,6 +134,8 @@ describe('FC0: 측정', () => {
     expect(measure(rp2040, SRC_CLK_SYS)).toEqual({ status: DONE_PASS, khz: 125_000, frac: 0 });
     expect(measure(rp2040, SRC_CLK_PERI)).toEqual({ status: DONE_PASS, khz: 125_000, frac: 0 });
     expect(measure(rp2040, SRC_CLK_ADC)).toEqual({ status: DONE_PASS, khz: 48_000, frac: 0 });
+    // 46875 Hz를 kHz로 내림한 값
+    expect(measure(rp2040, SRC_CLK_RTC)).toEqual({ status: DONE_PASS, khz: 46, frac: 0 });
   });
 
   it('주파수가 kHz로 나누어떨어지지 않으면 내림한다', () => {
@@ -183,7 +185,6 @@ describe('FC0: 측정할 수 없는 소스', () => {
     { name: 'clksrc_gpin0', src: 6 },
     { name: 'clksrc_gpin1', src: 7 },
     { name: 'clk_usb', src: SRC_CLK_USB },
-    { name: 'clk_rtc', src: SRC_CLK_RTC },
     { name: '14', src: 14 },
     { name: '255', src: 255 },
   ])('$name: DIED·FAIL·DONE으로 끝나고 RESULT는 0이다', ({ src }) => {

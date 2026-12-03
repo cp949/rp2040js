@@ -227,7 +227,8 @@ export class RPADC extends BasePeripheral implements Peripheral {
 
   completeADCRead(value: number, error: boolean) {
     this.busy = false;
-    this.result = value;
+    // 표 590(540쪽): RESULT는 비트 11:0이다.
+    this.result = value & 0xfff;
     if (error) {
       this.cs |= CS_ERR_STICKY | CS_ERR;
     } else {
@@ -255,7 +256,8 @@ export class RPADC extends BasePeripheral implements Peripheral {
     // Round-robin
     const round = (this.cs >> CS_RROBIN_SHIFT) & CS_RROBIN_MASK;
     if (round) {
-      let channel = this.activeChannel + 1;
+      // 채널은 0~4다. 4 다음은 0이므로 나머지 연산을 먼저 한 뒤에 검사한다.
+      let channel = (this.activeChannel + 1) % this.numChannels;
       while (!(round & (1 << channel))) {
         channel = (channel + 1) % this.numChannels;
       }

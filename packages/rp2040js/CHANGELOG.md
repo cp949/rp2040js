@@ -1,5 +1,230 @@
 # @cp949/rp2040js
 
+## 2.1.0
+
+### Minor Changes
+
+- a1a4d92: 클록 트리에 clk_rtc를 추가한다.
+
+  - 기능 추가: `ClockName`에 `'rtc'`가 생긴다. `clocks.frequency('rtc')`·`onChange('rtc', ...)`로 읽고, `CLK_RTC_CTRL`·`CLK_RTC_DIV`(INT[31:8]·FRAC[7:0])를 쓰면 다시 계산한다. FC0_SRC 13(clk_rtc)을 잰다.
+  - 기본값은 46875 Hz다. pico-sdk `clocks_init()`가 clk_rtc를 PLL_USB 48 MHz ÷ 1024로 맞추는 값이다.
+  - 동작 변경: 이전에는 `CLK_RTC_CTRL`·`CLK_RTC_DIV`를 저장만 하고 주파수를 계산하지 않았다. FC0_SRC 13은 DIED였다.
+
+- acb166b: PIO의 EXECCTRL.OUT_STICKY·INLINE_OUT_EN·OUT_EN_SEL을 구현한다.
+
+  - 추가: OUT_STICKY(비트 17)를 켠 상태 머신은 가장 최근의 OUT/SET 쓰기를 계속 내보낸다(표 391). 핀 값은 번호가 높은 상태 머신의 쓰기가 우선한다(§3.5.6.1). `DBG_PADOUT`·`DBG_PADOE`와 GPIO 출력이 이 값을 따른다. SM_RESTART(표 390), OUT_STICKY를 끄는 쓰기, enable 0인 OUT은 내보내던 쓰기를 거두고, 그 쓰기가 마지막으로 적용된 값으로 핀에 남는다. 아무도 쓰지 않으면 핀 값이 바뀌지 않기 때문이다(§3.5.6.1). sticky에 가려졌던 다른 상태 머신의 값이 드러나지 않는다. 이전에는 이 비트를 저장만 했다.
+  - 추가: INLINE_OUT_EN(비트 18)을 켜면 OUT 데이터의 OUT_EN_SEL(비트 23:19)번 비트가 `OUT PINS`·`OUT PINDIRS`의 쓰기 enable이다. 0이면 핀을 쓰지 않고 OSR만 민다. OUT_STICKY와 같이 쓰면 enable 0인 쓰기가 내보내던 쓰기를 거둔다. 이전에는 이 비트를 저장만 했다.
+  - 가정: 원문은 OUT_STICKY가 따라가는 쓰기를 "OUT/SET"이라고만 적는다. MOV PINS(OUT 핀 매핑 사용)를 포함하고 side-set은 제외한다. 레벨과 방향은 따로 기억한다.
+  - 가정: INLINE_OUT_EN은 OUT PINS·OUT PINDIRS에만 적용한다. SET·side-set·MOV PINS에는 적용하지 않는다. enable 비트도 데이터 비트이므로 OUT_COUNT 안이면 핀에 그대로 간다. 비트 수보다 위의 비트를 고르면 enable은 0이다.
+  - 가정: 다른 상태 머신의 한 번 쓰기가 사이클 하나 동안 보이는 것은 모델링하지 않는다. OUT_STICKY 쓰기는 항상 얹힌다. SM_ENABLE이 꺼져도 내보낸다.
+
+- f75adc3: USB 컨트롤러에 OUT 데이터 전달을 알리는 콜백을 추가한다.
+
+  - 추가: `RPUSBController.onEndpointReadDone(endpoint)` 콜백. `endpointReadDone`으로 예약한 데이터가 장치 엔드포인트에 전달된 직후에 불린다. 전달된 데이터는 이미 버퍼에 채워지고 BUFF_STATUS가 올라간 상태다. 콜백을 설정하지 않으면 동작이 바뀌지 않는다. `USBCDC`는 이 콜백으로 컨트롤 읽기의 상태 단계가 끝난 뒤에 다음 SETUP을 보낸다.
+
+### Patch Changes
+
+- 8aa6021: ADC의 라운드로빈과 RESULT를 데이터시트대로 고친다.
+
+  - 동작 변경: 라운드로빈이 채널 4 다음에 채널 0을 건너뛰지 않는다(§4.9.2.1 535쪽). RROBIN=0b10001이면 채널 0과 4를 번갈아 변환한다. 이전에는 채널 4 다음에 채널 1부터 찾아 채널 0을 건너뛰었다.
+  - 동작 변경: RESULT가 비트 11:0만 돌려준다(표 590 540쪽). `onADCRead`가 `completeADCRead()`에 12비트보다 큰 값을 넘기면 상위 비트를 버린다. 이전에는 그대로 읽혔다.
+
+- 00990c3: CPU의 `BLX LR`과 `MRS xPSR`을 고친다.
+
+  - 동작 변경: `BLX LR`이 점프 대상을 먼저 읽고 LR을 쓴다. 이전에는 LR을 새 반환 주소로 바꾼 뒤 읽어 바로 다음 명령으로 점프했다. ARMv6-M ARM 원문이 로컬에 없어 의사코드(`target = R[m]`을 먼저 읽고 LR을 쓴 뒤 분기)를 기억대로 따른다(가정).
+  - 동작 변경: `MRS Rd, xPSR`가 EPSR의 T 비트(비트 24)를 0으로 읽는다. 이전에는 1로 읽혔다. ARMv6-M에서 MRS로 읽은 EPSR 비트는 0이라고 알려진 동작을 따른다(해석, 원문 없음). 예외 진입이 스택에 쓰는 xPSR과 디버거(GDB)가 읽는 xPSR은 T=1을 유지한다.
+
+- 06c6a6c: `MRS`가 IAPSR·EAPSR·EPSR·IEPSR(SYSm 1·2·6·7)를 읽게 한다.
+
+  - 동작 변경: 이전에는 경고를 남기고 0을 읽었다. 이제 IAPSR은 APSR 플래그와 IPSR, EAPSR은 APSR 플래그, EPSR은 0, IEPSR은 IPSR을 읽는다.
+  - 가정: ARMv6-M Architecture Reference Manual 원문이 로컬에 없어 의사코드를 기억으로 따랐다(SYSm 비트 0은 IPSR, 비트 1은 EPSR로 읽으면 0, 비트 2가 0이면 APSR 플래그).
+
+- 71cebd0: DMA 주소 링이 비트 31이 1인 주소에서 돌 때 `CHn_READ_ADDR`·`CHn_WRITE_ADDR`를 읽은 값이 음수로 나오던 문제를 고친다. 링 계산 결과를 부호 없는 값으로 저장한다. 에뮬레이터는 DMA의 SIO 접근을 막지 않아 `0xd0000000` 같은 주소가 링을 돈다(하드웨어에서는 버스 오류). 전송이 쓰는 주소는 버스가 부호 없는 값으로 바꾸므로 이전에도 맞았고, 바뀌는 것은 이 두 레지스터를 읽은 값뿐이다.
+- b6bc516: DMA sniffer를 `DMASniffer` 모듈로 모으면서 `RPDMA`의 공개 멤버를 정리한다.
+
+  - 공개 멤버를 없앴다. README에 없는 멤버이고 저장소 안에서도 쓰는 곳이 없다.
+    - `RPDMA.sniff()`: `RPDMA.sniffer`의 `feed()`로 옮겼다. 계산 규칙은 같다.
+  - 공개 멤버를 더했다.
+    - `RPDMA.sniffer`: SNIFF_CTRL·SNIFF_DATA 레지스터와 누산 계산을 가진 `DMASniffer`
+
+- 37b5dc2: GDB 서버의 `p` 응답 폭을 target XML과 맞춘다.
+
+  - 동작 변경: `p13`~`p16`(primask, basepri, faultmask, control)이 1바이트를 돌려준다. target XML의 비트 폭이 1·8·1·2비트이기 때문이다. 이전에는 4바이트를 돌려줬다.
+  - `P`는 이미 이 번호에서 1바이트를 받았다. 이제 `p`와 `P`의 폭이 같다.
+  - `g`와 번호 0~0x12의 `p`는 그대로 4바이트다.
+  - 동작 변경: 없는 레지스터 번호(0x16 초과, 해석할 수 없는 번호)의 `p`는 빈 응답 대신 `E00`으로 답한다. 빈 응답은 미지원 패킷이라는 뜻이라 GDB가 그 세션에서 `p`를 다시 쓰지 않는다.
+  - 번호를 해석할 수 없는 `P`는 `E00`으로 답한다.
+
+- d5ebdac: I2C의 데이터시트 위반 네 건을 고친다.
+
+  - 동작 변경: IC_DATA_CMD를 읽을 때 FIRST_DATA_BYTE가 비트 11에 선다(표 477, 453쪽). 이전에는 비트 10에 서서 RESTART와 같은 위치였다.
+  - 동작 변경: 마스터가 방향이 바뀌는 명령 앞에서 RESTART를 보낸다. IC_DATA_CMD의 RESTART 비트(비트 10)가 1이면 방향이 같아도 RESTART를 보낸다(표 477, 454쪽). `onStart(true)`가 이때 불린다. 이전에는 RESTART 비트가 있을 때만 보냈고 방향이 바뀌어도 같은 전송에서 읽기와 쓰기를 이어 갔다.
+  - 동작 변경: IC_CON.IC_RESTART_EN이 0이면 RESTART 자리에 STOP과 START를 보낸다(표 477, 454쪽). 중간 STOP에서 STOP_DET가 선다. START BYTE는 ABRT_SBYTE_NORSTRT, 10비트 주소 읽기는 ABRT_10B_RD_NORSTRT로 abort한다(표 474 451쪽, 표 503 470쪽). ABRT_SBYTE_NORSTRT는 IC_CLR_TX_ABRT를 읽어도 원인이 남아 있으면 지워지지 않는다.
+  - 동작 변경: 첫 명령의 RESTART 비트는 `onStart(false)` 한 번이다. 이전에는 `onStart(true)`를 불렀다.
+  - 동작 변경: IC_CON.RX_FIFO_FULL_HLD_CTRL(비트 9)이 1이면 RX FIFO가 가득 찼을 때 RX_OVER로 버리지 않고 읽기를 멈춘다. CPU가 IC_DATA_CMD를 읽어 자리가 나면 멈춘 바이트를 넣고 전송을 이어 간다(표 474, 451쪽).
+  - 가정: RX_FIFO_FULL_HLD_CTRL로 읽기를 붙잡은 채 IC_ENABLE.ENABLE을 0으로 쓰거나 ABORT를 쓰면, 붙잡은 바이트를 버리고 전송을 STOP으로 끝낸다. CPU가 읽어야 끝나는 바이트라 그대로 두면 컨트롤러가 멈춘다. 원문은 이 경우를 정하지 않는다.
+  - 가정: RESTART 비트가 0이고 방향이 같을 때는 IC_RESTART_EN과 상관없이 같은 전송을 잇는다. 표 477은 방향이 바뀔 때만 RESTART 또는 STOP과 START를 요구한다.
+  - 가정: 고속 모드는 IC_RESTART_EN=0일 때 금지 동작이지만 고속 모드를 모델링하지 않아 abort하지 않는다.
+  - 내부 변경: 리셋값을 필드 초기화와 `reset()`이 같은 상수로 쓴다.
+
+- aee1225: `SMx_CLKDIV`을 읽을 때 INT가 32768 이상이면 음수가 나오던 문제를 고친다. 이제 다른 레지스터처럼 부호 없는 32비트 값을 돌려준다. 예를 들어 INT 0x8000, FRAC 0x40을 쓰면 `0x80004000`을 읽는다.
+- ad31348: PIO의 분주기를 `StateMachine.divider`로 모으면서 공개 멤버를 정리한다.
+
+  - 공개 멤버를 없앴다. README에 없는 멤버이고 저장소 안에서도 쓰는 곳이 없다.
+    - `StateMachine.clockDivInt`, `StateMachine.clockDivFrac`, `StateMachine.divisor`: CLKDIV 값은 `StateMachine.divider`가 가진다. 레지스터(`SMx_CLKDIV`)로 읽고 쓰는 값은 같다.
+    - `StateMachine.clkDivRestart()`, `StateMachine.advanceDivider()`: `StateMachine.divider`의 `restart()`·`advance()`로 옮겼다.
+  - 공개 멤버를 더했다.
+    - `StateMachine.divider`: CLKDIV와 분주기 누산값을 가진 `PioClockDivider`
+
+- f25ece1: PIO의 FIFO 구현을 `StateMachine.fifos`로 모으면서 공개 멤버를 정리한다.
+
+  - 공개 멤버를 없앴다. README에 없는 멤버이고 저장소 안에서도 쓰는 곳이 없다.
+    - `StateMachine.rxFIFO`, `StateMachine.txFIFO`: `StateMachine.fifos`(TX·RX FIFO 한 쌍)로 옮겼다.
+    - `StateMachine.outPinValues`, `StateMachine.outPinDirection`: 읽는 곳이 없는 값이었다.
+    - `RPPIO.txStall`, `RPPIO.rxStall`: 멈춤 래치는 `StateMachine.fifos`가 상태 머신마다 가진다.
+    - `RP2040.gpioIrqStatusChanged`, `RP2040.updateIOInterrupt`: IO_BANK0 인터럽트 라인 계산을 `RPIO`가 맡는다.
+  - `RPPIO.fdebug`를 필드에서 private getter로 바꿨다. FDEBUG는 PIO 레지스터(`0x50200008`)로 읽는다.
+  - 공개 멤버를 더했다.
+    - `StateMachine.fifos`
+    - `RP2040.ioBank0`: private에서 public으로 바꿨다. `pwm`·`clocks` 같은 다른 주변장치 필드와 같은 방식이다.
+
+- ebd3b20: PIO의 주입 명령 핀 알림과 OSR 카운터 리셋값을 데이터시트대로 고친다.
+
+  - 동작 변경: `SMx_INSTR`로 주입한 명령이 바꾼 핀이 다음 클록을 기다리지 않고 바로 GPIO 출력에 나간다(표 394 "execute an instruction immediately"). `OUT_STICKY`를 끄는 쓰기나 `CTRL.SM_RESTART`로 거둔 뒤 다른 `OUT_STICKY` 상태 머신의 쓰기가 드러나면 그 핀도 바로 바뀐다.
+  - 동작 변경: 리셋 직후 OSR 시프트 카운터가 32다(§3.5.4 "At reset, or upon CTRL_SM_RESTART assertion ... OSR to 32"). 이전에는 0이라 autopull을 켜도 첫 `OUT`이 TX FIFO를 가져오지 않았다. `SM_RESTART`는 이미 32였다.
+  - 같은 핀을 여러 상태 머신이 쓸 때 번호가 높은 쪽이 이기는 동작(§3.5.6.1)은 이미 맞았다. 같은 사이클에서 상태 머신을 번호순으로 실행하기 때문이다. 테스트로 고정한다.
+
+- 68b0143: PIO의 `OUT <dest>, 32`가 OSR을 밀어내게 고친다.
+
+  - 동작 변경: 비트 수 32(00000으로 인코딩)도 OSR에서 32비트를 모두 밀어낸다(§3.4.5.2). 이후 OSR은 0이다. 이전에는 OSR을 그대로 두어 이어지는 `OUT`이 같은 값을 다시 읽었다.
+
+- 75363bb: PIO의 핀 출력 래치와 OUT_STICKY 창을 `RPPIO.pins`로 모으면서 공개 멤버를 정리한다.
+
+  - 공개 멤버를 없앴다. README에 없는 멤버이고 저장소 안에서도 쓰는 곳이 없다.
+    - `RPPIO.outputValues`, `RPPIO.outputDirections`: `RPPIO.pins`의 같은 이름 멤버로 옮겼다. 핀 출력 값은 `DBG_PADOUT`·`DBG_PADOE` 레지스터로도 읽는다.
+    - `RPPIO.pinValuesChanged()`, `RPPIO.pinDirectionsChanged()`, `RPPIO.commitPinWindow()`, `RPPIO.checkChangedPins()`: `RPPIO.pins`의 `drive()`·`release()`·`checkChanged()`로 옮겼다.
+    - `RPPIO.oldPinValues`, `RPPIO.oldPinDirections`: `RPPIO.pins` 안으로 옮겼다.
+    - `StateMachine.stickyPins`, `StateMachine.stickyDirs`, `StateMachine.releaseSticky()`: sticky 창은 `RPPIO.pins`가 상태 머신 번호별로 가진다.
+  - 공개 멤버를 더했다.
+    - `RPPIO.pins`: 핀 레벨·방향 래치, OUT_STICKY 창, 변경 핀 알림을 가진 `PioPinOutput`
+  - `RPPIO.pinValues`, `RPPIO.pinDirections`는 `RPPIO.pins`의 래치를 읽고 쓰는 접근자로 남는다. 읽고 쓰는 값은 같다.
+  - `StateMachine.reset()`은 sticky 창을 지우지 않는다. 블록 리셋(`RPPIO.reset()`)이 지운다.
+
+- 0e58ac4: PIO의 ISR·OSR·카운트와 IN·OUT·PUSH·PULL 규칙을 `StateMachine.shifter`로 모으면서 공개 멤버를 정리한다.
+
+  - 공개 멤버를 없앴다. README에 없는 멤버이고 저장소 안에서도 쓰는 곳이 없다.
+    - `StateMachine.pushThreshold`, `StateMachine.pullThreshold`: 임계값은 `StateMachine.shifter`가 SHIFTCTRL에서 읽는다.
+  - 공개 멤버를 더했다.
+    - `StateMachine.shifter`: ISR·OSR·두 카운트와 시프트 규칙을 가진 `PioShifter`
+  - `StateMachine.inputShiftReg`, `inputShiftCount`, `outputShiftReg`, `outputShiftCount`는 필드에서 접근자로 바꿨다. 읽고 쓰는 방식과 값은 같고 `StateMachine.shifter`의 `isr`·`isrCount`·`osr`·`osrCount`로 이어진다.
+
+- f25ece1: PIO의 WAIT 1 IRQ와 USB 호스트 컨트롤 IN의 오류를 고친다.
+
+  - 수정: `WAIT 1 IRQ n`이 IRQ 플래그를 지울 때 PIO의 IRQ 라인을 다시 계산한다. 이전에는 플래그만 지우고 INTE로 켠 IRQ 라인이 high로 남았다.
+  - 수정: USB 호스트 모드에서 컨트롤 IN 응답이 EPX 버퍼의 요청 길이보다 길면 요청 길이만큼만 돌려주고 나머지를 다음 IN에 돌려준다. 이전에는 나머지를 버렸다. 예를 들어 100바이트 응답에 64바이트씩 요청하면 64바이트와 36바이트를 받는다.
+
+- 9c58142: PWM의 PH_ADV·PH_RET이 데이터시트의 동작 조건을 따르게 고친다.
+
+  - 동작 변경: PH_ADV는 DIV_INT > 1 또는 DIV_FRAC > 0일 때만 카운터를 한 칸 올린다(§4.5.2.8 504쪽). DIV가 1이면 카운터를 바꾸지 않는다.
+  - 동작 변경: B 게이트 모드에서 B 입력이 낮으면 PH_RET은 카운터를 되돌리지 않는다.
+  - 가정: 조건이 맞지 않아 무시한 PH_ADV·PH_RET도 비트는 0으로 읽힌다. 원문은 펄스를 끼운 뒤에 0으로 돌아온다고만 적어, 그대로 두면 비트를 기다리는 `pwm_advance_count()`가 끝나지 않는다.
+  - 가정: PH_RET 무시 조건은 "카운트 enable이 계속 낮은 경우" 중 B 게이트의 B 낮음만 다룬다.
+
+- 937f05b: bit 31이 켜지면 음수로 읽히던 레지스터를 부호 없는 값으로 읽도록 고친다.
+
+  - IO_BANK0: `INTR0`~`INTR2` 등(GPIO7·15·23), `PROC0_INTE0`·`PROC0_INTF0`·`PROC0_INTS0`, `PROC1_INTE0`·`PROC1_INTF0`·`PROC1_INTS0`, `DORMANT_WAKE_INTE0`·`DORMANT_WAKE_INTF0`·`DORMANT_WAKE_INTS0`. 레지스터의 여덟 번째 핀 니블이 비트 31에 닿으면 음수가 나왔다.
+  - PLL: `PLL_SYS`·`PLL_USB`의 `CS`(LOCK이 서면 음수).
+  - ROSC: `STATUS`(STABLE), `FREQA`·`FREQB`(PASSWD).
+  - XOSC: `STATUS`(STABLE).
+  - USB: `MAIN_CTRL`(SIM_TIMING), `SIE_CTRL`, `EP_ABORT`, `EP_ABORT_DONE`, `BUFF_STATUS`(엔드포인트 15 OUT).
+  - PIO: `SMx_EXECCTRL`(EXEC_STALLED), `FLEVEL`(RX3 수준).
+  - SIO: `SPINLOCK31`, `SPINLOCK_ST`.
+  - NVIC·PPB: `ICSR`(NMIPENDSET), `NVIC_IPR0`~`NVIC_IPR7`.
+  - 동작 변경: PIO `IRQ_FORCE`는 비트 7:0만 `IRQ`에 반영한다(§3.7). 이전에는 `IRQ_FORCE`의 비트 8~31이 `IRQ` 읽기 값에 남았다(0xffffffff를 쓰면 -1).
+  - 별칭 쓰기(XOR·SET·CLR): `atomicUpdate`가 결과를 부호 없는 값으로 돌려준다. 쓴 값을 그대로 저장하는 `PWM CHn_CC`, `PIO SMx_PINCTRL`·`INPUT_SYNC_BYPASS`, `CLOCKS CLK_*_DIV`가 별칭 쓰기로 bit 31이 서면 음수로 읽혔다.
+
+- 226821d: RTC가 데이터시트(§4.8)대로 동작하게 고친다.
+
+  - 동작 변경: RTC_ENABLE이 꺼져 있으면 시각이 멈춘다. 다시 켜면 멈춘 시각에서 이어서 센다.
+  - 동작 변경: 한 틱은 `(CLKDIV_M1 + 1) / clk_rtc`초다. 기본 clk_rtc는 46875 Hz다. 이전에는 CLKDIV_M1과 상관없이 1초였다. 펌웨어가 `rtc_init()`으로 CLKDIV_M1을 46874로 쓰면 1 Hz다.
+  - 동작 변경: 리셋 직후 RTC_0·RTC_1은 0이다. 이전에는 2021-01-01이었다.
+  - 동작 변경: CTRL.LOAD는 쓰는 즉시 SETUP 값을 적재하고 0으로 읽힌다. 이전에는 RTC_ENABLE을 같이 쓸 때까지 대기했고, RTC를 켠 채 LOAD만 쓰면 RTC가 꺼졌다.
+  - 동작 변경: YEAR가 4로 나누어떨어지면 윤년이다(§4.8.2). 100·400년 예외는 없다. CTRL.FORCE_NOTLEAPYEAR(비트 8)를 저장하고 켜면 윤년을 끈다.
+  - 가정: RTC_0·RTC_1의 리셋값은 데이터시트에 undef라 0으로 둔다. 범위 밖 값(월 0·13, 일 0)은 다음 단위로 넘겨 센다.
+  - 가정: RTC를 켜거나 LOAD하는 시각부터 틱 위상을 센다. FORCE_NOTLEAPYEAR를 바꿔도 현재 시각과 요일은 유지한다.
+
+- 59d550d: RTC가 clk_rtc를 따르고, RTC_0 읽기가 RTC_1을 래치하며, RTC_ACTIVE가 늦게 서게 한다(§4.8.4·§4.8.5.3).
+
+  - 동작 변경: RTC 틱이 클록 트리의 clk_rtc를 따른다. 틱 도중 clk_rtc가 바뀌면 이미 센 틱은 이전 값으로 합친다.
+  - 동작 변경: RTC_0을 읽으면 RTC_1이 래치된다. 다음 RTC_0 읽기까지 RTC_1은 그 값을 낸다. 이전에는 RTC_1이 항상 현재 날짜였다.
+  - 동작 변경: RTC_ACTIVE는 RTC_ENABLE이 바뀐 뒤 clk_rtc 2주기(§4.8.4 "2 clk_rtc clock periods") 뒤에 따른다. 이전에는 바로 따랐다.
+  - 가정: RTC_0을 읽은 적이 없으면 RTC_1은 현재 날짜를 낸다(리셋값 undef). RTC_ACTIVE만 늦추고 시각 세기와 알람은 쓴 시각부터 시작한다. MATCH_ACTIVE는 지연 없이 따른다.
+
+- 5f02132: SIO 보간기와 나눗셈기의 데이터시트 위반 다섯 건을 고친다.
+
+  - 동작 변경: 보간기 FORCE_MSB가 누산기에 들어가지 않는다(표 59·60). POP을 거듭해도 29:28비트가 누산기에 쌓이지 않고, CROSS_RESULT로 반대 누산기에 들어가는 값에도 없다. PEEK·POP이 돌려주는 값에는 FORCE_MSB가 이전처럼 들어간다.
+  - 동작 변경: 보간기 lane1 결과가 `CTRL_LANE1`의 FORCE_MSB를 쓴다. 이전에는 `CTRL_LANE0`의 값을 썼다.
+  - 동작 변경: ACCUM0_ADD·ACCUM1_ADD 쓰기는 값의 23:0비트만 더하고 누산기를 32비트로 감는다(표 61·62). 이전에는 누산기가 32비트를 넘었고 31:24비트도 더했다. 읽기는 이전처럼 lane의 raw 값(32비트)이다.
+  - 동작 변경: 나눗셈기 몫을 정수 나눗셈으로 구하고 0 쪽으로 버려 u32로 저장한다. 이전에는 소수로 저장했다. `0x80000000 ÷ -1`은 0x80000000으로 감긴다.
+  - 동작 변경: 나눗셈기 0 나누기의 몫 부호를 나뉘는 수를 s32로 해석해 정한다. CPU가 쓴 -3000 ÷ 0이 몫 1이 된다. 부호 있는 0 ÷ 0의 몫이 1에서 -1(0xffffffff)로 바뀌며, 이 값은 실물 근거 없는 모델 값이다.
+  - 가정: ACCUMx_ADD 쓰기가 23:0만 반영하는 것은 필드 정의(RW 23:0, 31:24 예약)를 따른 해석이고 실물 칩으로 확인하지 않았다.
+  - 가정: 표 45의 부호 규칙(두 수의 부호가 다르면 몫이 음수)은 기존 실물 테스트값(3000 ÷ 0 = -1, -3000 ÷ 0 = 1)과 맞지 않아 0 나누기에 따르지 않는다. 0 나누기 결과는 실물 테스트값에 맞춘 모델이다. blend 모드 lane0가 FORCE_MSB를 넣지 않는 것은 표 59와 §2.3.1.8의 두 문장을 합친 해석이다.
+  - 제거: `RP2040.sio`(`RPSIO`)의 `divDividend`·`interp0` 같은 공개 접근자와 `updateHardwareDivider()`를 지운다.
+  - 내부 변경: 보간기와 나눗셈기가 SIO 밖의 `Interpolator`·`HardwareDivider` 모듈로 나뉘었다.
+
+- eb7d4f4: SIO의 GPIO_HI_OUT·GPIO_HI_OE가 QSPI 핀 6개만 저장하게 고친다.
+
+  - 동작 변경: GPIO_HI_OUT, GPIO_HI_OE와 SET·CLR·XOR 별칭이 비트 5:0만 저장하고 읽는다(표 29~36 50~51쪽). 이전에는 비트 29:0을 저장해 읽을 때 예약 비트가 보였다.
+
+- 1eadffd: `RPSPI.spiMode`가 모드 2와 3을 서로 바꿔 돌려주던 오류를 고친다.
+
+  - 수정: SSPCR0의 SPO(CPOL)=1·SPH(CPHA)=0이면 모드 2, SPO=1·SPH=1이면 모드 3을 돌려준다. 전에는 반대였다. 모드 0과 1은 그대로다.
+  - 모드 번호는 Motorola SPI 관례(CPOL·CPHA = 0·0이 0, 0·1이 1, 1·0이 2, 1·1이 3)를 따른다. 데이터시트는 SPO·SPH 비트만 정의하므로 번호 매김은 가정이다.
+
+- f8b0580: UART의 데이터시트 위반 세 건을 고치고 수신 시간 초과 인터럽트를 추가한다.
+
+  - 동작 변경: RXINTR가 UARTIFLS.RXIFLSEL 기준을 따른다(표 455 420쪽, §4.2.6.2 412쪽). FIFO를 켜면 RX FIFO가 1/8, 1/4, 1/2, 3/4, 7/8(4, 8, 16, 24, 28단) 이상이 될 때 켜지고 기준보다 적어지면 꺼진다. UARTICR로 지우면 기준을 다시 가로지를 때까지 꺼져 있다. FIFO를 끄면 문자 하나로 켜지고 한 번 읽으면 꺼진다. 이전에는 문자를 받을 때마다 켰다.
+  - 추가: 수신 시간 초과 인터럽트(RTINTR, UARTRIS·UARTMIS·UARTIMSC·UARTICR의 비트 6, 표 456~459 420~422쪽). RX FIFO가 비어 있지 않은 채 마지막 문자를 받은 뒤 32비트 시간(32 x 16 x 분주기 clk_peri 주기, §4.2.6.4 412쪽) 동안 새 문자가 없으면 켜진다. RX FIFO를 모두 읽어 비우거나 UARTICR의 RTIC로 쓰면 내려간다. RXIFLSEL=0(4문자) 같은 기준에 못 미치는 문자도 인터럽트로 읽을 수 있다(pico-sdk `uart_set_irq_enables`). `onBaudRateChange`로 알려지는 보율 변경과 clk_peri 변경은 대기 중인 시간 초과의 남은 시간에 반영된다.
+  - 동작 변경: UARTIBRD·UARTFBRD 값이 UARTLCR_H를 쓸 때 반영된다(§4.2.3.2 407쪽, pico-sdk 목록 414쪽). 두 레지스터 읽기는 쓴 값을 바로 돌려주고, `baudRate`·`baudDivider`·프레임 시간·`onBaudRateChange`는 LCR_H를 쓴 뒤의 값을 쓴다. 반영한 분주기가 바뀐 LCR_H 쓰기에서만 `onBaudRateChange`가 불린다. 이전에는 IBRD·FBRD를 쓸 때마다 불렀다.
+  - 추가: UARTCR.LBE(비트 7) 루프백(§4.2.3.2.6 409쪽, 표 454 419쪽). LBE=1이면 보낸 문자가 프레임 시간 뒤 RX FIFO로 돌아오고 `onByte`로 나가지 않는다. 받는 쪽은 단어 길이 밖의 비트를 버리고 UARTEN·RXE가 켜져 있어야 받는다.
+  - 가정: 루프백한 문자를 외부로 내보내지 않는다. 데이터시트는 UARTTXD 경로가 UARTRXD로 연결된다고만 적는다. SPI의 LBM과 같다.
+  - 가정: reserved인 RXIFLSEL 0b101~0b111은 7/8로 둔다. TXIFLSEL과 같다.
+  - 가정: 시간 초과는 새 문자를 받을 때만 시간을 다시 센다. FIFO를 읽어도 다시 세지 않는다. 원문 §4.2.6.4는 "no more data is received during a 32-bit period"만 적는다. 켜진 뒤에는 UARTICR로 지워도 FIFO에 문자가 남아 있는 한 다시 켜지지 않고, 다음 문자를 받으면 다시 센다.
+  - 가정: 시간 초과는 FIFO를 껐을 때(한 칸)도 같은 조건을 쓴다. 원문은 FIFO 사용 여부로 나누지 않는다. FIFO를 끄면 문자마다 RXINTR도 오른다.
+  - 가정: 분주기를 반영하지 않았으면(IBRD=0) 시간을 계산할 수 없어 시간 초과를 세지 않는다. UARTEN이 꺼져 있으면 켜지 않는다. 가득 차서 버려지는 문자도 시간을 다시 센다.
+  - 가정: RXINTR는 TXINTR와 같이 기준을 가로지를 때 켜진다. UARTICR로 지운 뒤 FIFO가 기준 이상인 채 문자가 더 와도 RXRIS는 다시 서지 않는다. RTIM을 켠 경우 RTRIS가 대신 알린다.
+
+- 823ed38: `USBCDC`가 마지막 데이터 패킷이 1바이트인 설정 디스크립터를 버리는 문제를 고친다.
+
+  - 동작 변경: 설정 디스크립터의 전체 길이(wTotalLength)가 패킷 크기의 배수보다 1 큰 장치(예: 65바이트 = 64 + 1)도 열거를 끝낸다. 이전에는 EP0의 1바이트 데이터를 버려 전체 길이에 닿지 못했고 SET_CONFIGURATION을 보내지 않았다.
+
+- e89efd4: USB 장치 엔드포인트의 버퍼 처리가 데이터시트를 따르도록 고친다.
+
+  - 동작 변경: IN은 선택된 버퍼의 AVAILABLE과 FULL이 모두 켜졌을 때만 보낸다(§4.1.2.8.2). 이전에는 FULL을 보지 않았다. 보낸 절반은 길이, PID, LAST_BUFF만 남기고 나머지를 0으로 쓴다.
+  - 동작 변경: 이중 버퍼는 buf0에서 시작해 전송이 끝날 때마다 buf0과 buf1을 번갈아 쓴다. 이전에는 IN이 buf1을 먼저 보냈고 OUT은 buf0만 채웠다. OUT은 선택된 절반의 버퍼에 데이터를 채우고 그 절반에 FULL과 길이를 쓴다.
+  - 동작 변경: OUT의 AVAILABLE은 호스트 데이터로 버퍼를 채운 뒤에 지워진다. 이전에는 요청을 알릴 때 지웠다. 준비되지 않은 절반에 도착한 데이터는 버린다.
+  - 동작 변경: 버퍼 제어 레지스터의 RESET_SEL(12번 비트)이 버퍼 선택을 buf0으로 되돌리고 비트가 지워진다.
+  - 동작 변경: BUFF_CPU_SHOULD_HANDLE이 끝난 버퍼 번호를 돌려준다. 이전에는 항상 0이었다. 이중 버퍼에서 두 버퍼가 모두 끝나면 CPU가 BUFF_STATUS 비트를 지울 때 비트가 다시 켜진다.
+  - 동작 변경: BUFF_STATUS를 올리는 빈도가 엔드포인트 제어의 INTERRUPT_PER_BUFF(29번 비트)와 INTERRUPT_PER_DOUBLE_BUFF(28번 비트)를 따른다. 둘 다 꺼져 있으면 올리지 않는다. EP0은 SIE_CTRL의 EP0_INT_1BUF·EP0_INT_2BUF를 따르고, EP0_DOUBLE_BUF이면 0x100과 0x140을 이중 버퍼로 쓴다. 이전에는 이중 버퍼 IN의 buf0을 빼고 항상 올렸다.
+  - 동작 변경: LAST_BUFF가 켜진 버퍼를 보내거나 받으면 SIE_STATUS.TRANS_COMPLETE가 올라가고 INTR.TRANS_COMPLETE가 따라 켜진다.
+  - 동작 변경: `USBCDC`가 컨트롤 읽기 전송(설정 디스크립터 요청)의 상태 단계를 끝낸다. 장치가 EP0 OUT(길이 0)을 요청하면 길이 0 패킷으로 답하고, 그 패킷이 전달된 뒤에 다음 SETUP을 보낸다. 이전에는 상태 단계를 끝내지 않고 데이터를 받자마자 다음 SETUP을 보냈다. 상태 단계의 EP0 OUT을 준비하지 않는 펌웨어는 열거가 멈춘다.
+  - 가정: 인터럽트 빈도 비트가 둘 다 켜졌을 때는 버퍼마다 올린다. 2버퍼마다 인터럽트는 buf1이 끝났을 때 올린다. OUT에서도 LAST_BUFF가 TRANS_COMPLETE를 올린다. 모두 데이터시트 문장에서 고른 해석이고 실물 칩으로 확인하지 않았다.
+  - 가정: 에뮬레이터는 호스트 토큰을 만들지 않아 IN을 버퍼 제어 레지스터를 쓰는 시점에 보낸 것으로 처리한다. BUFF_STATUS도 이 시점에 올린다.
+  - 내부 변경: 엔드포인트의 버퍼 처리가 `RPUSBController` 밖의 `UsbDeviceEndpoint` 모듈로 나뉘었다.
+
+- 37e6185: USB 호스트 모드 레지스터의 데이터시트 위반을 고친다.
+
+  - 동작 변경: ADDR_ENDP1..15가 예약 비트를 저장하지 않는다(표 420 389쪽). 쓰기 가능 비트는 INTEP_PREAMBLE(26), INTEP_DIR(25), ENDPOINT(19:16), ADDRESS(6:0)다. 이전에는 쓴 값을 그대로 읽었다.
+  - 동작 변경: ADDR_ENDP는 호스트·장치 모드 모두 ENDPOINT(19:16)와 ADDRESS(6:0)만 저장한다(표 419 389쪽). 이전에는 호스트 모드 읽기에 마스크가 없었다. 장치 모드 읽기 마스크는 비트 18:15와 6:0이라 ENDPOINT와 어긋났다.
+  - 동작 변경: SIE_CTRL의 SC 비트(RESET_BUS 13, RESUME 12, STOP_TRANS 4, START_TRANS 0)가 쓰면 동작하고 스스로 지워진다(표 424 390~391쪽). RESET_BUS·RESUME·STOP_TRANS는 0으로 읽는다. START_TRANS는 트랜잭션이 진행 중일 때만 1로 읽고 끝나면 0이 된다. 이전에는 쓴 값이 남아, 별칭 SET 쓰기가 진행 중인 트랜잭션을 다시 시작하거나 RESET_BUS를 반복했다.
+  - 동작 변경: 진행 중인 트랜잭션은 START_TRANS에 0을 쓰거나 CLR 별칭으로 지워도 멈추지 않는다. STOP_TRANS가 멈춘다. 완료 알람을 취소해 TRANS_COMPLETE를 올리지 않고 START_TRANS를 지운다.
+  - 동작 변경: 장치가 없어 RX_TIMEOUT이 나거나, 장치 모드이거나, 전송 종류 비트(SEND_SETUP·RECEIVE_DATA·SEND_DATA)가 없으면 START_TRANS가 남지 않는다. 이전에는 1로 남아 이후 시작을 막을 수 있었다.
+  - 동작 변경: SIE_CTRL이 예약 비트(23:19, 14, 7, 5)를 저장하지 않는다.
+  - 가정: 같은 쓰기에 STOP_TRANS와 START_TRANS가 함께 오면 STOP_TRANS를 우선한다. 진행 중에 START_TRANS=1을 다시 쓰면 새 트랜잭션 없이 무시한다. 데이터시트에 순서와 중복 쓰기 동작이 없다.
+  - 가정: STOP_TRANS는 DPRAM 반영과 BUFF_STATUS를 되돌리지 않는다. 시뮬레이터는 이 둘을 트랜잭션 시작 때 처리한다. RESUME은 원격 깨우기를 모델링하지 않아 쓴 뒤 동작 없이 지운다.
+
+- 8d57e02: USB 호스트 모드에서 `SIE_CTRL.SOF_EN`을 끈 뒤에도 이미 예약된 SOF가 하나 더 나가 `SOF_RD`가 한 번 더 오르고 `INTR.HOST_SOF`가 서던 문제를 고친다. 끄면 예약된 SOF를 취소한다.
+
 ## 2.0.0
 
 ### Major Changes

@@ -1,130 +1,41 @@
-// RTC 알람을 RP2040 버스로 확인한다. 공개 API만 쓴다.
+// RTC 알람을 확인한다: IRQ_SETUP 레지스터, 알람 일치와 인터럽트(INTR·INTE·INTF·INTS), sleep에서 깨우기, 알람 예약 방어.
+// 대부분 RP2040 버스와 공개 API로 확인한다. sleep에서 깨우기 묶음은 `core.waiting`·PC·SP·VTOR을 직접 정한다.
 // 레지스터는 데이터시트 §4.8.3(인터럽트), §4.8.5.4(알람 설정), 표 573~585를 따른다.
+// 경계: 시각 읽기·쓰기와 클록은 rtc-time.spec.ts에 둔다.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  CLKDIV_M1,
+  SETUP_0,
+  SETUP_1,
+  CTRL,
+  IRQ_SETUP_0,
+  IRQ_SETUP_1,
+  RTC_0,
+  INTR,
+  INTE,
+  INTF,
+  INTS,
+  ATOMIC_SET,
+  ATOMIC_CLEAR,
+  CTRL_ENABLE,
+  CTRL_LOAD,
+  SDK_CLKDIV_M1,
+  MATCH_ACTIVE,
+  MATCH_ENA,
+  NVIC_ISER,
+  setDateTime,
+  readDateTime,
+  setAlarm,
+  START,
+  createRP2040,
+  rtcPending,
+  rtcLineHigh,
+} from '../../test-utils/rtc-test-utils.js';
 import { MockClock } from '../clock/mock-clock.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { Simulator } from '../simulator.js';
 import { opcodeNOP, opcodeWFI } from '../utils/assembler.js';
-
-const RTC_BASE = 0x4005c000;
-const CLKDIV_M1 = RTC_BASE + 0x00;
-const SETUP_0 = RTC_BASE + 0x04;
-const SETUP_1 = RTC_BASE + 0x08;
-const CTRL = RTC_BASE + 0x0c;
-const IRQ_SETUP_0 = RTC_BASE + 0x10;
-const IRQ_SETUP_1 = RTC_BASE + 0x14;
-const RTC_1 = RTC_BASE + 0x18;
-const RTC_0 = RTC_BASE + 0x1c;
-const INTR = RTC_BASE + 0x20;
-const INTE = RTC_BASE + 0x24;
-const INTF = RTC_BASE + 0x28;
-const INTS = RTC_BASE + 0x2c;
-
-const ATOMIC_SET = 0x2000;
-const ATOMIC_CLEAR = 0x3000;
-
-const CTRL_ENABLE = 1 << 0;
-const CTRL_LOAD = 1 << 4;
-
-// IRQ_SETUP_0 (표 578)
-const MATCH_ACTIVE = 1 << 29;
-const MATCH_ENA = 1 << 28;
-const YEAR_ENA = 1 << 26;
-const MONTH_ENA = 1 << 25;
-const DAY_ENA = 1 << 24;
-// IRQ_SETUP_1 (표 579)
-const DOTW_ENA = 1 << 31;
-const HOUR_ENA = 1 << 30;
-const MIN_ENA = 1 << 29;
-const SEC_ENA = 1 << 28;
-
-const NVIC_ISER = 0xe000e100;
-
-interface DateTime {
-  year: number;
-  month: number;
-  day: number;
-  dotw: number;
-  hour: number;
-  min: number;
-  sec: number;
-}
-
-// SDK의 rtc_set_datetime과 같은 순서로 시각을 쓴다(표 574~576 필드 배치).
-function setDateTime(rp2040: RP2040, t: DateTime) {
-  rp2040.writeUint32(CTRL, 0);
-  rp2040.writeUint32(SETUP_0, (t.year << 12) | (t.month << 8) | t.day);
-  rp2040.writeUint32(SETUP_1, (t.dotw << 24) | (t.hour << 16) | (t.min << 8) | t.sec);
-  rp2040.writeUint32(CTRL, CTRL_LOAD);
-  rp2040.writeUint32(CTRL, CTRL_ENABLE);
-}
-
-function readDateTime(rp2040: RP2040): DateTime {
-  // RTC_0을 먼저 읽는다(표 581).
-  const rtc0 = rp2040.readUint32(RTC_0);
-  const rtc1 = rp2040.readUint32(RTC_1);
-  return {
-    year: (rtc1 >> 12) & 0xfff,
-    month: (rtc1 >> 8) & 0xf,
-    day: rtc1 & 0x1f,
-    dotw: (rtc0 >> 24) & 0x7,
-    hour: (rtc0 >> 16) & 0x1f,
-    min: (rtc0 >> 8) & 0x3f,
-    sec: rtc0 & 0x3f,
-  };
-}
-
-// SDK의 rtc_set_alarm과 같은 순서로 알람을 쓰고 켠다. -1인 필드는 매칭에 쓰지 않는다.
-function setAlarm(rp2040: RP2040, t: Partial<Record<keyof DateTime, number>>) {
-  const field = (value: number | undefined) => (value === undefined || value < 0 ? 0 : value);
-  const enabled = (value: number | undefined, bit: number) =>
-    value === undefined || value < 0 ? 0 : bit;
-  rp2040.writeUint32(
-    IRQ_SETUP_0,
-    (field(t.year) << 12) |
-      (field(t.month) << 8) |
-      field(t.day) |
-      enabled(t.year, YEAR_ENA) |
-      enabled(t.month, MONTH_ENA) |
-      enabled(t.day, DAY_ENA),
-  );
-  rp2040.writeUint32(
-    IRQ_SETUP_1,
-    (field(t.dotw) << 24) |
-      (field(t.hour) << 16) |
-      (field(t.min) << 8) |
-      field(t.sec) |
-      enabled(t.dotw, DOTW_ENA) |
-      enabled(t.hour, HOUR_ENA) |
-      enabled(t.min, MIN_ENA) |
-      enabled(t.sec, SEC_ENA),
-  );
-  rp2040.writeUint32(INTE, 1);
-  rp2040.writeUint32(IRQ_SETUP_0 + ATOMIC_SET, MATCH_ENA);
-}
-
-const START: DateTime = { year: 2021, month: 1, day: 1, dotw: 5, hour: 12, min: 0, sec: 0 };
-
-function createRP2040() {
-  const clock = new MockClock();
-  const rp2040 = new RP2040(clock);
-  return { clock, rp2040 };
-}
-
-function rtcPending(rp2040: RP2040) {
-  return (rp2040.core.nvic.pending & (1 << IRQ.RTC)) !== 0;
-}
-
-/**
- * RTC_IRQ 라인이 high인지 본다. NVIC pending은 래치라 라인이 내려가도 남는다.
- * ICPR은 라인이 high인 IRQ의 pending을 지우지 않으므로, ICPR 뒤에도 pending이면 라인이 high다.
- * 부작용: 라인이 low이면 pending을 지운다.
- */
-function rtcLineHigh(rp2040: RP2040) {
-  rp2040.writeUint32(0xe000e280, 1 << IRQ.RTC); // NVIC_ICPR
-  return rtcPending(rp2040);
-}
 
 describe('RTC: 알람 레지스터', () => {
   it('리셋 직후 IRQ_SETUP_0·IRQ_SETUP_1·INTR·INTE·INTF·INTS는 0이다', () => {
@@ -173,39 +84,6 @@ describe('RTC: 알람 레지스터', () => {
     expect(rp2040.readUint32(INTE)).toEqual(1);
     expect(rp2040.readUint32(INTF)).toEqual(1);
     expect(rp2040.readUint32(INTR)).toEqual(0);
-  });
-});
-
-describe('RTC: 시각', () => {
-  it('설정한 시각에서 가상 시계를 따라 초·분·시·일·요일이 진행한다', () => {
-    const { clock, rp2040 } = createRP2040();
-    setDateTime(rp2040, { ...START, hour: 23, min: 59, sec: 58 });
-    clock.advance(3_000_000);
-    expect(readDateTime(rp2040)).toEqual({
-      year: 2021,
-      month: 1,
-      day: 2,
-      dotw: 6,
-      hour: 0,
-      min: 0,
-      sec: 1,
-    });
-  });
-
-  it('요일은 LOAD한 값에서 하루마다 오르고 날짜에서 계산하지 않는다', () => {
-    const { clock, rp2040 } = createRP2040();
-    // 2021-01-01은 금요일(5)이지만 펌웨어가 0을 쓴다. RTC는 요일을 계산하지 않는다(§4.8.1.1).
-    setDateTime(rp2040, { ...START, dotw: 0 });
-    expect(readDateTime(rp2040).dotw).toEqual(0);
-    clock.advance(12 * 3600 * 1_000_000);
-    expect(readDateTime(rp2040)).toMatchObject({ day: 2, dotw: 1 });
-  });
-
-  it('요일은 일요일이 0이다', () => {
-    const { rp2040 } = createRP2040();
-    // 2021-01-03은 일요일이다.
-    setDateTime(rp2040, { ...START, day: 3, dotw: 0 });
-    expect(readDateTime(rp2040).dotw).toEqual(0);
   });
 });
 
@@ -459,5 +337,66 @@ describe('RTC: sleep에서 깨우기', () => {
       // 예외 번호는 16 + 인터럽트 번호다.
       expect(ipsrAfterAlarm).toEqual(16 + IRQ.RTC);
     });
+  });
+});
+
+// updateAlarm의 방어 코드를 지키는 테스트. 지우면 같은 가상 시각에 알람을 계속 다시 예약해 가상 시계가 멈춘다.
+describe('RTC: 알람 예약 방어', () => {
+  // 가상 시계 알람 예약 횟수를 센다. 같은 가상 시각에 예약이 계속 이어지면 던져서 멈추지 않고 실패하게 한다.
+  function createCountingRP2040() {
+    const clock = new MockClock();
+    const counter = { schedules: 0 };
+    let lastNanos = -1;
+    let sameTimeSchedules = 0;
+    const createAlarm = clock.createAlarm.bind(clock);
+    clock.createAlarm = (callback) => {
+      const alarm = createAlarm(callback);
+      const schedule = alarm.schedule.bind(alarm);
+      alarm.schedule = (deltaNanos) => {
+        counter.schedules++;
+        sameTimeSchedules = clock.nanos === lastNanos ? sameTimeSchedules + 1 : 0;
+        lastNanos = clock.nanos;
+        if (sameTimeSchedules > 1000) {
+          throw new Error('같은 가상 시각에 알람을 계속 다시 예약한다');
+        }
+        return schedule(deltaNanos);
+      };
+      return alarm;
+    };
+    return { clock, counter, rp2040: new RP2040(clock) };
+  }
+
+  it('꺼진 RTC는 알람을 예약하지 않는다', () => {
+    const { clock, counter, rp2040 } = createCountingRP2040();
+    rp2040.writeUint32(CLKDIV_M1, SDK_CLKDIV_M1);
+    rp2040.writeUint32(SETUP_0, (2021 << 12) | (1 << 8) | 1);
+    rp2040.writeUint32(SETUP_1, 0);
+    rp2040.writeUint32(CTRL, CTRL_LOAD);
+    const before = counter.schedules;
+    setAlarm(rp2040, { sec: 5 });
+    clock.advance(120_000_000);
+    expect(counter.schedules).toBe(before);
+    expect(rp2040.readUint32(INTR)).toBe(0);
+  });
+
+  it('CLKDIV_M1=0처럼 틱이 소수 나노초여도 초 알람이 끝나고 시각이 맞다', () => {
+    const { clock, rp2040 } = createCountingRP2040();
+    rp2040.writeUint32(CLKDIV_M1, 0);
+    rp2040.writeUint32(SETUP_0, (2021 << 12) | (1 << 8) | 1);
+    rp2040.writeUint32(SETUP_1, 0);
+    rp2040.writeUint32(CTRL, CTRL_LOAD);
+    rp2040.writeUint32(CTRL, CTRL_ENABLE);
+    setAlarm(rp2040, { sec: 1 });
+    clock.advance(1_000_000);
+    // 46875틱 = 13시간 1분 15초
+    expect(rp2040.readUint32(RTC_0)).toBe(0xd010f);
+  });
+
+  it('켠 채 CLKDIV_M1을 바꿔도 이미 센 시각은 유지된다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, START);
+    clock.advance(2_000_000);
+    rp2040.writeUint32(CLKDIV_M1, 9374);
+    expect(readDateTime(rp2040)).toMatchObject({ hour: 12, min: 0, sec: 2 });
   });
 });

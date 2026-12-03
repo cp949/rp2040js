@@ -1,42 +1,39 @@
+// USB 컨트롤러의 공통 레지스터를 RP2040 버스로 확인한다: 호스트 연결 인터럽트, INTR·INTE·INTF·INTS와 IRQ 라인, USB_MUXING, 비트 31 읽기.
+// 근거: 데이터시트 §4.1, 표 434(USB_MUXING).
+// 경계: 장치 모드 엔드포인트 버퍼는 usb-device-buffer.spec.ts, 호스트 모드의 주소·SIE_CTRL·컨트롤 IN 경로는 usb-host-control.spec.ts,
+// 호스트 트랜잭션은 usb-host.spec.ts에 둔다.
 import { describe, expect, it } from 'vitest';
+import {
+  USBCTRL_REGS,
+  MAIN_CTRL,
+  SIE_CTRL,
+  SIE_STATUS,
+  BUFF_STATUS,
+  INTR,
+  nakDevice,
+  ATOMIC_SET,
+  ATOMIC_CLEAR,
+  MAIN_CTRL_CONTROLLER_EN,
+  MAIN_CTRL_HOST_NDEVICE,
+} from '../../test-utils/usb-test-utils.js';
 import { MockClock } from '../clock/mock-clock.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
-import { USBDevice } from '../usb/usb-device.js';
 
-const USBCTRL_REGS = 0x50110000;
-const MAIN_CTRL = USBCTRL_REGS + 0x40;
-const SIE_STATUS = USBCTRL_REGS + 0x50;
-const BUFF_STATUS = USBCTRL_REGS + 0x58;
-const INTR = USBCTRL_REGS + 0x8c;
+const EP_ABORT = USBCTRL_REGS + 0x60;
+const EP_ABORT_DONE = USBCTRL_REGS + 0x64;
 const INTE = USBCTRL_REGS + 0x90;
 const INTF = USBCTRL_REGS + 0x94;
 const INTS = USBCTRL_REGS + 0x98;
 
 const ATOMIC_XOR = 0x1000;
-const ATOMIC_SET = 0x2000;
-const ATOMIC_CLEAR = 0x3000;
 
-const MAIN_CTRL_CONTROLLER_EN = 1 << 0;
-const MAIN_CTRL_HOST_NDEVICE = 1 << 1;
 const SIE_STATUS_SPEED_BITS = 0x3 << 8;
 const SIE_STATUS_SPEED_FS = 0x2 << 8;
 const INTR_HOST_CONN_DIS = 1 << 0;
 const INTR_SETUP_REQ = 1 << 16;
 const INTR_BUFF_STATUS = 1 << 4;
 const SIE_STATUS_SETUP_REC = 1 << 17;
-
-/** 모든 요청에 NAK로 응답하는 최소 장치 */
-function nakDevice(): USBDevice {
-  const nak = () => ({ status: 'nak' as const });
-  return {
-    address: 0,
-    handleSetupPacket: nak,
-    handleDataOut: nak,
-    handleDataIn: nak,
-    onReset: () => {},
-  };
-}
 
 function hostWithDevice() {
   const rp2040 = new RP2040(new MockClock());
@@ -169,5 +166,28 @@ describe('RPUSBController: USB_MUXING', () => {
     const rp2040 = new RP2040(new MockClock());
     rp2040.writeUint32(USB_MUXING, SOFTCON);
     expect(rp2040.readUint32(SIE_STATUS) & SIE_STATUS_CONNECTED).toBe(0);
+  });
+});
+
+describe('RPUSBController: 비트 31이 서도 부호 없는 값으로 읽는다', () => {
+  const SIM_TIMING = 1 << 31;
+
+  it('MAIN_CTRL.SIM_TIMING을 쓰면 부호 없이 읽는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(MAIN_CTRL, SIM_TIMING);
+    expect(rp2040.readUint32(MAIN_CTRL)).toBe(0x80000000);
+  });
+
+  it('SIE_CTRL의 비트 31을 쓰면 부호 없이 읽는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(SIE_CTRL, 0x80000000);
+    expect(rp2040.readUint32(SIE_CTRL)).toBe(0x80000000);
+  });
+
+  it('EP_ABORT와 EP_ABORT_DONE이 비트 31을 부호 없이 읽는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(EP_ABORT, 0x80000000);
+    expect(rp2040.readUint32(EP_ABORT)).toBe(0x80000000);
+    expect(rp2040.readUint32(EP_ABORT_DONE)).toBe(0x80000000);
   });
 });

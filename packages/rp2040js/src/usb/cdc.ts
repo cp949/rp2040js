@@ -89,6 +89,13 @@ export class USBCDC {
   /** Size of an OUT transfer the device armed while we had no data to send. */
   private pendingReadSize: number | null = null;
   /**
+   * 컨트롤 읽기 전송의 데이터 단계를 다 받았을 때, 상태 단계(길이 0 OUT)가 끝난 뒤 보낼 다음 SETUP.
+   * 실제 호스트는 상태 단계를 끝낸 뒤에 다음 SETUP을 보낸다. 상태 단계가 섞이면 장치 펌웨어가 다음 전송으로 오해한다.
+   */
+  private setupAfterStatus: Uint8Array | null = null;
+  /** 장치가 EP0 OUT(상태 단계)을 요청했는데 아직 길이 0 패킷으로 답하지 않았다. */
+  private statusRequested = false;
+  /**
    * 장치로 보낼 바이트 큐. 실제 호스트의 쓰기는 장치가 받을 때까지 막힐 뿐 바이트를 버리지 않는다.
    * 이 호스트 모델은 호출한 쪽을 막을 수 없으므로, 장치가 읽지 않는 동안에도 큐를 늘려 모두 보관한다.
    * 남은 바이트는 `txBuffer[txHead, txEnd)`다.
@@ -107,6 +114,8 @@ export class USBCDC {
       this.inEndpoint = -1;
       this.controlInterface = 0;
       this.pendingReadSize = null;
+      this.setupAfterStatus = null;
+      this.statusRequested = false;
       this.usb.resetDevice();
     };
     this.usb.onResetReceived = () => {
@@ -125,14 +134,14 @@ export class USBCDC {
           this.onDeviceConnected?.();
         }
       }
-      if (endpoint === ENDPOINT_ZERO && buffer.length > 1) {
+      if (endpoint === ENDPOINT_ZERO && buffer.length > 0) {
         if (
           buffer.length === CONFIGURATION_DESCRIPTOR_SIZE &&
           buffer[1] === DescriptorType.Configration &&
           this.descriptorsSize == null
         ) {
           this.descriptorsSize = (buffer[3] << 8) | buffer[2];
-          this.usb.sendSetupPacket(
+          this.sendSetupAfterStatus(
             getDescriptorPacket(DescriptorType.Configration, this.descriptorsSize),
           );
         } else if (this.descriptorsSize != null && this.descriptors.length < this.descriptorsSize) {
@@ -146,7 +155,7 @@ export class USBCDC {
           this.controlInterface = Math.max(endpoints.controlInterface, 0);
 
           // Now configure the device
-          this.usb.sendSetupPacket(setDeviceConfigurationPacket(1));
+          this.sendSetupAfterStatus(setDeviceConfigurationPacket(1));
         }
       }
       if (endpoint === this.inEndpoint) {
@@ -154,6 +163,15 @@ export class USBCDC {
       }
     };
     this.usb.onEndpointRead = (endpoint, size) => {
+      if (endpoint === ENDPOINT_ZERO) {
+        if (this.setupAfterStatus) {
+          this.completeStatusStage();
+        } else {
+          // 데이터 단계가 끝나기 전에 장치가 상태 단계를 먼저 준비했다. 데이터를 받은 뒤에 답한다.
+          this.statusRequested = true;
+        }
+        return;
+      }
       if (endpoint === this.outEndpoint) {
         if (this.txHead === this.txEnd) {
           // A real host NAKs OUT transfers until it has data to send. Completing the
@@ -165,6 +183,27 @@ export class USBCDC {
         this.completeRead(size);
       }
     };
+    this.usb.onEndpointReadDone = (endpoint) => {
+      if (endpoint === ENDPOINT_ZERO && this.setupAfterStatus) {
+        const setup = this.setupAfterStatus;
+        this.setupAfterStatus = null;
+        this.usb.sendSetupPacket(setup);
+      }
+    };
+  }
+
+  /** 컨트롤 읽기 전송의 데이터 단계를 다 받았다. 상태 단계가 끝나면 `setup`을 보낸다. */
+  private sendSetupAfterStatus(setup: Uint8Array) {
+    this.setupAfterStatus = setup;
+    if (this.statusRequested) {
+      this.completeStatusStage();
+    }
+  }
+
+  /** 호스트가 길이 0 OUT 패킷으로 상태 단계를 끝낸다. 다음 SETUP은 이 패킷이 전달된 뒤에 보낸다. */
+  private completeStatusStage() {
+    this.statusRequested = false;
+    this.usb.endpointReadDone(ENDPOINT_ZERO, new Uint8Array(0));
   }
 
   private completeRead(size: number) {

@@ -51,7 +51,7 @@
 ### zeptoforth `full`
 
 - 배너와 ` ok`를 출력한다. `6 7 * .`에 ` 42  ok`로 응답한다.
-- 이 이미지는 SysTick을 `CLKSOURCE=0`(박자 생성기의 박자, 리셋 직후 1 µs)으로 쓴다. 이 경로의 회귀는 `clocks.spec.ts`의 SysTick 테스트가 막는다.
+- 이 이미지는 SysTick을 `CLKSOURCE=0`(박자 생성기의 박자, 리셋 직후 1 µs)으로 쓴다. 이 경로의 회귀는 `clocks-consumers.spec.ts`의 SysTick 테스트가 막는다.
 - 통합 테스트는 `kernel` 이미지로만 둔다.
 
 ### AtomVM

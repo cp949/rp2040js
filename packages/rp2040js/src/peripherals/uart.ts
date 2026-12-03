@@ -4,6 +4,7 @@ import { DREQChannel } from './dma.js';
 import { InterruptRegisters } from './interrupt-registers.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 import { RegisterTable } from './register-table.js';
+import { UartRxTimeout } from './uart-rx-timeout.js';
 
 const UARTDR = 0x0;
 // 읽으면 UARTRSR, 쓰면 UARTECR다.
@@ -51,6 +52,7 @@ const FEN = 1 << 4;
 const RXE = 1 << 9;
 const TXE = 1 << 8;
 const UARTEN = 1 << 0;
+const LBE = 1 << 7;
 
 // UARTDMACR bits (데이터시트 §4.2.8 Table 460)
 const RXDMAE = 1 << 0;
@@ -62,6 +64,10 @@ const DMACR_MASK = RXDMAE | TXDMAE | DMAONERR;
 const UARTOEINTR = 1 << 10;
 const UARTTXINTR = 1 << 5;
 const UARTRXINTR = 1 << 4;
+const UARTRTINTR = 1 << 6;
+
+// 수신 시간 초과는 마지막 문자를 받은 뒤 32비트 시간 동안 새 문자가 없을 때 켜진다(§4.2.6.4, 412쪽).
+const RX_TIMEOUT_BITS = 32;
 
 // RX FIFO 항목에서 오버런을 나타내는 비트(데이터시트 표 443, UARTDR 비트 11)
 const DR_OE = 1 << 11;
@@ -73,9 +79,11 @@ const FIFO_DEPTH = 32;
 const IFLS_RESET = 0x12;
 const IFLS_MASK = 0x3f;
 const TXIFLSEL_MASK = 0x7;
-// TXIFLSEL별 TX 인터럽트 기준(FIFO 칸 수 이하). 1/8, 1/4, 1/2, 3/4, 7/8이다.
+const RXIFLSEL_SHIFT = 3;
+const RXIFLSEL_MASK = 0x7;
+// IFLSEL별 인터럽트 기준(FIFO 칸 수). TX는 이하, RX는 이상이다. 1/8, 1/4, 1/2, 3/4, 7/8이다.
 // 0b101~0b111은 reserved라 7/8로 둔다.
-const TX_INTERRUPT_LEVELS = [4, 8, 16, 24, 28];
+const INTERRUPT_LEVELS = [4, 8, 16, 24, 28];
 
 export interface IUARTDMAChannels {
   rx: DREQChannel;
@@ -100,13 +108,24 @@ export class RPUART extends BasePeripheral implements Peripheral {
    * TXINTR는 이 값이 false에서 true로 바뀔 때만 켜진다.
    */
   private txLevelMet = true;
+  /**
+   * 마지막으로 확인한 RX FIFO가 인터럽트 기준 이상이었으면 true.
+   * RXINTR는 이 값이 false에서 true로 바뀔 때만 켜진다.
+   */
+  private rxLevelMet = false;
   private fifoLevelSelect = IFLS_RESET;
+  /** UARTIBRD·UARTFBRD에 쓴 값. LCR_H를 쓸 때 아래 반영값이 된다. */
   private intDivisor = 0;
   private fracDivisor = 0;
+  /** LCR_H 쓰기로 반영한 분주기. 보율과 프레임 시간이 쓴다. */
+  private latchedIntDivisor = 0;
+  private latchedFracDivisor = 0;
   /** 시프트 레지스터가 프레임을 내보내는 중이면 true */
   private txShifting = false;
   private txShiftByte = 0;
   private readonly txAlarm;
+  /** 수신 시간 초과(RTINTR). 마지막 문자를 받은 뒤 32비트 시간에 울린다. */
+  private readonly rxTimeout: UartRxTimeout;
   /** UARTRSR.OE. UARTECR 쓰기로만 지워진다. */
   private rsrOverrun = false;
   /** 오버런이 났고 아직 FIFO에 복사하지 않은 상태. 다음에 FIFO에 들어가는 문자의 UARTDR.OE가 된다. */
@@ -135,6 +154,13 @@ export class RPUART extends BasePeripheral implements Peripheral {
     this.rxFIFO.capacity = 1;
     this.txFIFO.capacity = 1;
     this.txAlarm = rp2040.clock.createAlarm(() => this.txFrameDone());
+    this.rxTimeout = new UartRxTimeout({
+      clock: rp2040.clock,
+      periodNanos: () => this.rxTimeoutNanos,
+      canRaise: () => this.enabled && !this.rxFIFO.empty,
+      setInterrupt: (raised) =>
+        raised ? this.interrupts.set(UARTRTINTR) : this.interrupts.clear(UARTRTINTR),
+    });
     rp2040.clocks.onChange('peri', () => this.clkPeriChanged());
   }
 
@@ -144,6 +170,7 @@ export class RPUART extends BasePeripheral implements Peripheral {
    */
   reset() {
     this.txAlarm.cancel();
+    this.rxTimeout.cancel();
     this.txShifting = false;
     this.ctrlRegister = RXE | TXE;
     this.registers.reset();
@@ -152,12 +179,15 @@ export class RPUART extends BasePeripheral implements Peripheral {
     this.fifoLevelSelect = IFLS_RESET;
     this.intDivisor = 0;
     this.fracDivisor = 0;
+    this.latchedIntDivisor = 0;
+    this.latchedFracDivisor = 0;
     this.rsrOverrun = false;
     this.dataOverrun = false;
     this.rxFIFO.capacity = 1;
     this.txFIFO.capacity = 1;
     // 데이터시트 표 457: TXRIS 리셋값은 0이다. 빈 FIFO는 기준 이하이므로 다음 쓰기 전까지 TXINTR가 꺼져 있다.
     this.txLevelMet = true;
+    this.rxLevelMet = false;
     this.interrupts.reset();
     this.updateDMARequests();
   }
@@ -195,7 +225,7 @@ export class RPUART extends BasePeripheral implements Peripheral {
   }
 
   get baudDivider() {
-    return this.intDivisor + this.fracDivisor / 64;
+    return this.latchedIntDivisor + this.latchedFracDivisor / 64;
   }
 
   get baudRate() {
@@ -204,6 +234,7 @@ export class RPUART extends BasePeripheral implements Peripheral {
 
   /** Re-reports the baud rate, unless the firmware has not set the divider yet. */
   private clkPeriChanged() {
+    this.rxTimeout.reschedule();
     if (this.baudDivider) {
       this.onBaudRateChange?.(this.baudRate);
     }
@@ -240,8 +271,28 @@ export class RPUART extends BasePeripheral implements Peripheral {
     }
     this.rxFIFO.capacity = depth;
     this.txFIFO.capacity = depth;
-    this.updateTxInterrupt(this.rxFIFO.empty ? UARTRXINTR : 0);
+    // 용량을 바꾸면 FIFO의 문자가 모두 사라진다. 비었으므로 시간 초과 조건도 없다.
+    this.rxTimeout.cancel();
+    this.updateTxInterrupt();
+    this.updateRxInterrupt();
     this.updateDMARequests();
+  }
+
+  /**
+   * UARTLCR은 30비트이고 UARTLCR_H, UARTIBRD, UARTFBRD로 접근한다(§4.2.3.2, 407쪽).
+   * pico-sdk는 더미 LCR_H 쓰기로 분주기를 반영시킨다(uart_set_baudrate, 414쪽). 그래서 LCR_H를 쓸 때 반영한다.
+   * 반영한 분주기가 바뀌면 보율 변경을 알린다.
+   */
+  private latchDivisors() {
+    if (
+      this.latchedIntDivisor === this.intDivisor &&
+      this.latchedFracDivisor === this.fracDivisor
+    ) {
+      return;
+    }
+    this.latchedIntDivisor = this.intDivisor;
+    this.latchedFracDivisor = this.fracDivisor;
+    this.clkPeriChanged();
   }
 
   /**
@@ -250,7 +301,7 @@ export class RPUART extends BasePeripheral implements Peripheral {
    * 비트 하나는 16 x 분주기 개의 clk_peri 주기다(데이터시트 §4.2.3.2).
    */
   private get frameNanos() {
-    if (!this.intDivisor) {
+    if (!this.latchedIntDivisor) {
       return 0;
     }
     const bits =
@@ -275,7 +326,7 @@ export class RPUART extends BasePeripheral implements Peripheral {
         this.txShifting = true;
         this.txAlarm.schedule(nanos);
       } else {
-        this.onByte?.(value);
+        this.emitByte(value);
       }
     }
     this.updateTxInterrupt();
@@ -284,8 +335,21 @@ export class RPUART extends BasePeripheral implements Peripheral {
 
   private txFrameDone() {
     this.txShifting = false;
-    this.onByte?.(this.txShiftByte);
+    this.emitByte(this.txShiftByte);
     this.startTransmit();
+  }
+
+  /**
+   * 내보낸 문자를 처리한다. LBE=1이면 UARTTXD가 UARTRXD로 연결돼 RX로 돌아온다(§4.2.3.2.6, 409쪽).
+   * 돌아온 문자는 외부로 보내지 않는다(가정). SPI의 LBM과 같다. 받는 쪽은 단어 길이 밖의 비트를 버린다.
+   */
+  private emitByte(value: number) {
+    if (this.ctrlRegister & LBE) {
+      const bits = 5 + ((this.lineCtrlRegister >>> 5) & 0x3);
+      this.feedByte(value & ((1 << bits) - 1));
+      return;
+    }
+    this.onByte?.(value);
   }
 
   /**
@@ -294,15 +358,40 @@ export class RPUART extends BasePeripheral implements Peripheral {
    * 기준은 FIFO를 켜면 UARTIFLS.TXIFLSEL이 정하고, 끄면 holding register가 비었을 때다.
    * 데이터시트 §4.2.6.3 Note: 리셋 뒤 데이터를 쓰기 전에는 켜지지 않는다.
    */
-  private updateTxInterrupt(alsoClear = 0) {
+  private updateTxInterrupt() {
     const txLevelSelect = Math.min(this.fifoLevelSelect & TXIFLSEL_MASK, 4);
-    const level = this.fifosEnabled ? TX_INTERRUPT_LEVELS[txLevelSelect] : 0;
+    const level = this.fifosEnabled ? INTERRUPT_LEVELS[txLevelSelect] : 0;
     const met = this.txFIFO.itemCount <= level;
     // 기준을 넘으면 TXINTR를 끄고, 기준 아래로 새로 내려오면 켠다. 그대로면 건드리지 않는다.
-    // `alsoClear` 비트를 같이 지워 어느 경우든 IRQ 라인은 한 번만 보낸다.
     const touchTx = !met || !this.txLevelMet;
-    this.interrupts.assign(alsoClear | (touchTx ? UARTTXINTR : 0), met && touchTx ? UARTTXINTR : 0);
+    this.interrupts.assign(touchTx ? UARTTXINTR : 0, met && touchTx ? UARTTXINTR : 0);
     this.txLevelMet = met;
+  }
+
+  /**
+   * RXINTR는 RX FIFO가 기준 이상이 되는 순간 켜지고, 기준보다 적어지면 꺼진다(§4.2.6.2, 412쪽).
+   * UARTICR로 지운 뒤에는 FIFO가 기준을 다시 가로지를 때까지 꺼져 있다.
+   * 기준은 FIFO를 켜면 UARTIFLS.RXIFLSEL이 정하고, 끄면 문자 하나다.
+   * 기준에 못 미치는 문자는 수신 시간 초과(RTINTR)가 읽게 한다.
+   */
+  private updateRxInterrupt() {
+    const rxLevelSelect = Math.min((this.fifoLevelSelect >> RXIFLSEL_SHIFT) & RXIFLSEL_MASK, 4);
+    const level = this.fifosEnabled ? INTERRUPT_LEVELS[rxLevelSelect] : 1;
+    const met = this.rxFIFO.itemCount >= level;
+    const touchRx = !met || !this.rxLevelMet;
+    this.interrupts.assign(touchRx ? UARTRXINTR : 0, met && touchRx ? UARTRXINTR : 0);
+    this.rxLevelMet = met;
+  }
+
+  /**
+   * 32비트 시간(ns). 비트 하나는 16 x 분주기 개의 clk_peri 주기다(§4.2.3.2).
+   * 분주기를 반영하지 않았으면 시간을 계산할 수 없어 0을 돌려준다.
+   */
+  private get rxTimeoutNanos() {
+    if (!this.latchedIntDivisor) {
+      return 0;
+    }
+    return (RX_TIMEOUT_BITS * 16 * this.baudDivider * 1e9) / this.rp2040.clocks.frequency('peri');
   }
 
   get flags() {
@@ -325,6 +414,8 @@ export class RPUART extends BasePeripheral implements Peripheral {
     if (!this.enabled || !this.rxEnabled) {
       return;
     }
+    // 가득 차서 버리는 문자도 받은 문자다. 시간 초과를 처음부터 다시 센다.
+    this.rxTimeout.restart();
     if (this.rxFIFO.full) {
       this.rsrOverrun = true;
       this.dataOverrun = true;
@@ -333,8 +424,7 @@ export class RPUART extends BasePeripheral implements Peripheral {
     }
     this.rxFIFO.push((value & 0xff) | (this.dataOverrun ? DR_OE : 0));
     this.dataOverrun = false;
-    // TODO check if the FIFO has reached the threshold level
-    this.interrupts.set(UARTRXINTR);
+    this.updateRxInterrupt();
     this.updateDMARequests();
   }
 
@@ -346,7 +436,10 @@ export class RPUART extends BasePeripheral implements Peripheral {
     switch (offset) {
       case UARTDR: {
         const value = this.rxFIFO.pull();
-        this.interrupts.assign(UARTRXINTR, this.rxFIFO.empty ? 0 : UARTRXINTR);
+        if (this.rxFIFO.empty) {
+          this.rxTimeout.cancel();
+        }
+        this.updateRxInterrupt();
         this.updateDMARequests();
         return value;
       }
@@ -409,16 +502,15 @@ export class RPUART extends BasePeripheral implements Peripheral {
 
       case UARTIBRD:
         this.intDivisor = value & 0xffff;
-        this.onBaudRateChange?.(this.baudRate);
         break;
 
       case UARTFBRD:
         this.fracDivisor = value & 0x3f;
-        this.onBaudRateChange?.(this.baudRate);
         break;
 
       case UARTLCR_H:
         this.lineCtrlRegister = value & 0xff;
+        this.latchDivisors();
         this.updateFifoDepth();
         break;
 
@@ -428,9 +520,9 @@ export class RPUART extends BasePeripheral implements Peripheral {
         break;
 
       case UARTIFLS:
-        // RXIFLSEL은 저장만 한다. 수신 타임아웃(RTINTR)이 없어 RXINTR는 문자가 하나 이상이면 켜진다.
         this.fifoLevelSelect = value & IFLS_MASK;
         this.updateTxInterrupt();
+        this.updateRxInterrupt();
         break;
 
       case UARTDMACR:

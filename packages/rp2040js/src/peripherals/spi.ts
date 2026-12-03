@@ -106,10 +106,14 @@ export class RPSPI extends BasePeripheral implements Peripheral {
     return !(this.control1 & MS);
   }
 
+  /**
+   * SSPCR0의 SPO(극성, CPOL)와 SPH(위상, CPHA)로 정하는 SPI 모드(0~3)다(§4.4 SSPCR0).
+   * 번호는 Motorola SPI 관례를 따른다. CPOL·CPHA가 0·0이면 0, 0·1이면 1, 1·0이면 2, 1·1이면 3이다(가정).
+   */
   get spiMode() {
-    const cpol = this.control0 & SPO;
-    const cpha = this.control0 & SPH;
-    return cpol ? (cpha ? 2 : 3) : cpha ? 1 : 0;
+    const cpol = this.control0 & SPO ? 2 : 0;
+    const cpha = this.control0 & SPH ? 1 : 0;
+    return cpol | cpha;
   }
 
   get clockFrequency() {

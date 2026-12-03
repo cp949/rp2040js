@@ -44,7 +44,7 @@ const REGISTERS: Array<[string, number, number]> = [
   ['PIO0 SM0_CLKDIV', 0x502000c8, 0x20000],
   ['PIO0 SM0_EXECCTRL', 0x502000cc, (0x1f << 12) | 0x80],
   ['PIO0 IRQ0_INTE', 0x5020012c, 0x1],
-  ['USB SIE_CTRL', 0x5011004c, 0x1],
+  ['USB SIE_CTRL', 0x5011004c, 1 << 16], // PULLUP_EN. START_TRANS는 SC라 저장되지 않는다
   ['USB INTE', 0x50110090, 0x1],
   ['SPI0 SSPCR0', 0x4003c000, 0x7],
   ['SPI0 SSPCPSR', 0x4003c010, 0x2],

@@ -384,3 +384,11 @@ describe('RPXOSC: CTRL 예약 비트', () => {
     expect(rp2040.readUint32(CTRL)).toEqual(CTRL_ENABLE_ENABLE | FREQ_RANGE_1_15MHZ);
   });
 });
+
+describe('RPXOSC: STATUS가 비트 31을 켜도 부호 없는 값으로 읽는다', () => {
+  it('ENABLE을 쓰면 STABLE(비트 31)과 ENABLED를 부호 없이 읽는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(CTRL, CTRL_ENABLE_ENABLE | FREQ_RANGE_1_15MHZ);
+    expect(rp2040.readUint32(STATUS)).toBe(0x80001000);
+  });
+});

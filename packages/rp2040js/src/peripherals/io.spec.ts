@@ -8,6 +8,10 @@ const IO_BANK0_BASE = 0x40014000;
 const INTR0 = IO_BANK0_BASE + 0xf0;
 const PROC0_INTE0 = IO_BANK0_BASE + 0x100;
 const PROC0_INTS0 = IO_BANK0_BASE + 0x120;
+const PROC0_INTF0 = IO_BANK0_BASE + 0x110;
+const PROC1_INTE0 = IO_BANK0_BASE + 0x130;
+const PROC1_INTF0 = IO_BANK0_BASE + 0x140;
+const PROC1_INTS0 = IO_BANK0_BASE + 0x150;
 const DORMANT_WAKE_INTE0 = IO_BANK0_BASE + 0x160;
 const DORMANT_WAKE_INTF0 = IO_BANK0_BASE + 0x170;
 const DORMANT_WAKE_INTS0 = IO_BANK0_BASE + 0x180;
@@ -112,8 +116,8 @@ describe('IO_BANK0: DORMANT_WAKE 레지스터', () => {
     for (let reg = 0; reg < 4; reg++) {
       rp2040.writeUint32(DORMANT_WAKE_INTE0 + reg * 4, 0xffffffff);
     }
-    expect(rp2040.readUint32(DORMANT_WAKE_INTE0) >>> 0).toEqual(0xffffffff);
-    expect(rp2040.readUint32(DORMANT_WAKE_INTE0 + 12) >>> 0).toEqual(0x00ffffff);
+    expect(rp2040.readUint32(DORMANT_WAKE_INTE0)).toEqual(0xffffffff);
+    expect(rp2040.readUint32(DORMANT_WAKE_INTE0 + 12)).toEqual(0x00ffffff);
   });
 
   it('INTF는 쓴 값을 읽고 INTS에 그대로 나타난다', () => {
@@ -162,5 +166,45 @@ describe('IO_BANK0: DORMANT_WAKE 레지스터', () => {
     rp2040.writeUint32(registerOf(DORMANT_WAKE_INTE0, 10), nibble(10, LEVEL_LOW));
     rp2040.writeUint32(registerOf(DORMANT_WAKE_INTE0, 10) | ATOMIC_SET, nibble(10, EDGE_HIGH));
     expect(readRegister(rp2040, DORMANT_WAKE_INTE0, 10)).toEqual(nibble(10, LEVEL_LOW | EDGE_HIGH));
+  });
+});
+
+describe('IO_BANK0: 비트 31이 서도 부호 없는 값으로 읽는다', () => {
+  // 레지스터의 여덟 번째 핀 니블(GPIO7·15·23)의 EDGE_HIGH(니블의 bit 3)가 레지스터의 bit 31이다.
+  const GPIO7_EDGE_HIGH = nibble(7, EDGE_HIGH);
+
+  it.each([
+    { register: 'PROC0_INTE0', base: PROC0_INTE0 },
+    { register: 'PROC0_INTF0', base: PROC0_INTF0 },
+    { register: 'PROC1_INTE0', base: PROC1_INTE0 },
+    { register: 'PROC1_INTF0', base: PROC1_INTF0 },
+    { register: 'DORMANT_WAKE_INTF0', base: DORMANT_WAKE_INTF0 },
+  ])('$register: 비트 31을 쓰면 같은 값을 부호 없이 읽는다', ({ base }) => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(base, GPIO7_EDGE_HIGH);
+    expect(rp2040.readUint32(base)).toBe(GPIO7_EDGE_HIGH);
+  });
+
+  it.each([
+    { register: 'PROC0_INTS0', force: PROC0_INTF0, status: PROC0_INTS0 },
+    { register: 'PROC1_INTS0', force: PROC1_INTF0, status: PROC1_INTS0 },
+    { register: 'DORMANT_WAKE_INTS0', force: DORMANT_WAKE_INTF0, status: DORMANT_WAKE_INTS0 },
+  ])('$register: 비트 31이 나타나도 부호 없이 읽는다', ({ force, status }) => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(force, GPIO7_EDGE_HIGH);
+    expect(rp2040.readUint32(status)).toBe(GPIO7_EDGE_HIGH);
+  });
+
+  it('PROC0_INTE1은 GPIO15의 EDGE_HIGH(비트 31)를 부호 없이 읽는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(PROC0_INTE0 + 4, nibble(15, EDGE_HIGH));
+    expect(rp2040.readUint32(PROC0_INTE0 + 4)).toBe(0x80000000);
+  });
+
+  it('INTR0에 GPIO7의 EDGE_HIGH가 켜져도 부호 없이 읽는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.gpio[7].setInputValue(true);
+    // 나머지 핀은 입력이 low라 LEVEL_LOW만 켜져 있다
+    expect(rp2040.readUint32(INTR0)).toBe(0xa1111111);
   });
 });

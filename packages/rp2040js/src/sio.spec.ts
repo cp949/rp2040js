@@ -145,6 +145,37 @@ describe('SIO GPIO_HI_IN', () => {
   });
 });
 
+// 표 29~36(50~51쪽): GPIO_HI_OUT·GPIO_HI_OE와 SET·CLR·XOR 별칭은 QSPI IO0..5, 비트 5:0만 쓴다.
+describe('SIO GPIO_HI_OUT·GPIO_HI_OE', () => {
+  const HI_OUT = SIO_START_ADDRESS + 0x030;
+  const HI_OUT_SET = SIO_START_ADDRESS + 0x034;
+  const HI_OUT_CLR = SIO_START_ADDRESS + 0x038;
+  const HI_OUT_XOR = SIO_START_ADDRESS + 0x03c;
+  const HI_OE = SIO_START_ADDRESS + 0x040;
+  const HI_OE_SET = SIO_START_ADDRESS + 0x044;
+  const HI_OE_CLR = SIO_START_ADDRESS + 0x048;
+  const HI_OE_XOR = SIO_START_ADDRESS + 0x04c;
+
+  it.each([
+    ['GPIO_HI_OUT', HI_OUT, HI_OUT_SET, HI_OUT_CLR, HI_OUT_XOR],
+    ['GPIO_HI_OE', HI_OE, HI_OE_SET, HI_OE_CLR, HI_OE_XOR],
+  ])('%s는 비트 5:0만 저장한다', (_name, reg, set, clr, xor) => {
+    const rp2040 = new RP2040();
+    rp2040.writeUint32(reg, 0xffffffff);
+    expect(rp2040.readUint32(reg)).toBe(0x3f);
+
+    rp2040.writeUint32(reg, 0);
+    rp2040.writeUint32(set, 0xffffff0f);
+    expect(rp2040.readUint32(reg)).toBe(0x0f);
+
+    rp2040.writeUint32(clr, 0xffffffff);
+    expect(rp2040.readUint32(reg)).toBe(0);
+
+    rp2040.writeUint32(xor, 0xffffffc5);
+    expect(rp2040.readUint32(reg)).toBe(0x05);
+  });
+});
+
 // 경고를 console로 바로 쓰면 rp2040.logger 설정으로 끌 수 없어 출력이 쌓인다.
 describe('구현하지 않은 SIO 주소', () => {
   // SPINLOCK31(0x17c) 다음 주소. SIO 레지스터 목록(§2.3.1.12)에 없다.
@@ -175,5 +206,20 @@ describe('구현하지 않은 SIO 주소', () => {
       'SIO: Read from invalid SIO address: 180',
       'SIO: Write to invalid SIO address: 180, value=1234',
     ]);
+  });
+});
+
+describe('RPSIO: 스핀락 31이 비트 31을 켜도 부호 없는 값으로 읽는다', () => {
+  const SIO_SPINLOCK31 = SIO_START_ADDRESS + 0x17c;
+
+  it('SPINLOCK31을 읽어 잠그면 비트 31을 부호 없는 값으로 돌려준다', () => {
+    const rp2040 = new RP2040();
+    expect(rp2040.readUint32(SIO_SPINLOCK31)).toBe(0x80000000);
+  });
+
+  it('SPINLOCK31이 잠기면 SPINLOCK_ST의 비트 31을 부호 없이 읽는다', () => {
+    const rp2040 = new RP2040();
+    rp2040.readUint32(SIO_SPINLOCK31);
+    expect(rp2040.readUint32(SIO_SPINLOCKST)).toBe(0x80000000);
   });
 });

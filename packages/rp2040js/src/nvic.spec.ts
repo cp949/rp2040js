@@ -324,3 +324,17 @@ describe('ICSR pending 표시', () => {
     },
   );
 });
+
+describe('비트 31이 서도 부호 없는 값으로 읽는다', () => {
+  it('ICSR.NMIPENDSET(비트 31)이 켜지면 ICSR을 부호 없이 읽는다', () => {
+    const rp2040 = createRP2040();
+    rp2040.writeUint32(ICSR, 1 << 31);
+    expect(rp2040.readUint32(ICSR)).toBe((0x80000000 | (2 << VECTPENDING_SHIFT)) >>> 0);
+  });
+
+  it('IPR0에서 IRQ 3의 우선순위가 3이면 NVIC_IPR0을 부호 없이 읽는다', () => {
+    const rp2040 = createRP2040();
+    rp2040.writeUint32(0xe000e400, 3 << 30);
+    expect(rp2040.readUint32(0xe000e400)).toBe(0xc0000000);
+  });
+});
