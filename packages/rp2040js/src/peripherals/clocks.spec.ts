@@ -801,6 +801,24 @@ describe('클록 트리: clk_rtc', () => {
     expect(rp2040.clocks.frequency('rtc')).toEqual(46875);
   });
 
+  it('CTRL을 쓴 뒤 DIV만 바꿔도 clk_rtc를 다시 계산한다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(CLK_RTC_CTRL, CLK_RTC_ENABLE | CLK_RTC_AUXSRC_XOSC);
+    expect(rp2040.clocks.frequency('rtc')).toEqual(12 * MHz);
+    rp2040.writeUint32(CLK_RTC_DIV, 256 << 8);
+    expect(rp2040.clocks.frequency('rtc')).toEqual(46875);
+  });
+
+  it('KILL이 켜지면 계산값은 0 Hz이고 캐시는 마지막 값을 유지한다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(CLK_RTC_DIV, 1 << 8);
+    rp2040.writeUint32(CLK_RTC_CTRL, CLK_RTC_ENABLE | CLK_RTC_AUXSRC_XOSC);
+    expect(rp2040.clocks.frequency('rtc')).toEqual(12 * MHz);
+    rp2040.writeUint32(CLK_RTC_CTRL, CLK_RTC_ENABLE | CLK_RTC_KILL | CLK_RTC_AUXSRC_ROSC);
+    expect(rp2040.clocks.rtcFreq).toEqual(0);
+    expect(rp2040.clocks.frequency('rtc')).toEqual(12 * MHz);
+  });
+
   it('CLK_RTC_SELECTED는 1로 읽힌다', () => {
     expect(new RP2040(new MockClock()).readUint32(CLK_RTC_SELECTED)).toEqual(1);
   });

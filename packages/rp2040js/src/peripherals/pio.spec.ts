@@ -2393,6 +2393,40 @@ describe('PIO: SMx_INSTR 주입이 바꾼 핀 알림', () => {
   });
 });
 
+// CTRL.SM_RESTART가 sticky를 거두면 다른 sticky 상태 머신의 쓰기가 드러난 핀을 바로 알린다.
+describe('PIO: SM_RESTART가 sticky를 거둘 때 핀 알림', () => {
+  const OUT_STICKY = 1 << 17;
+  const SM0_EXECCTRL_ADDR = 0x502000cc;
+  const SM2_EXECCTRL_ADDR = 0x502000fc;
+  const SM2_PINCTRL_ADDR = 0x5020010c;
+  const SM2_RESTART = 1 << 6;
+
+  it('SM2를 SM_RESTART하면 가려졌던 SM0의 sticky 쓰기가 드러나 GPIO 출력이 바로 바뀐다', () => {
+    const rp2040 = new RP2040();
+    for (let pin = 0; pin < 4; pin++) {
+      rp2040.writeUint32(0x40014000 + pin * 8 + 4, 6); // FUNCSEL PIO0
+    }
+    rp2040.writeUint32(SM0_PINCTRL, 4 << SET_COUNT_SHIFT);
+    rp2040.writeUint32(SM2_PINCTRL_ADDR, 4 << SET_COUNT_SHIFT);
+    rp2040.writeUint32(SM0_EXECCTRL_ADDR, (0x1f << 12) | OUT_STICKY);
+    rp2040.writeUint32(SM2_EXECCTRL_ADDR, (0x1f << 12) | OUT_STICKY);
+    rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINDIRS, 0b1111));
+    rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0b1111));
+    rp2040.writeUint32(SM2_INSTR, pioSET(PIO_DEST_PINS, 0b0101));
+    // 핀 상태는 알림을 받아야 바뀐다. 출력 값을 직접 읽으면 알림 경로를 확인하지 못한다.
+    const states = [1, 3].map((pin) => {
+      const seen: GPIOPinState[] = [];
+      rp2040.gpio[pin].addListener((state) => seen.push(state));
+      return seen;
+    });
+    // 높은 번호 SM2가 이긴다: GPIO1·GPIO3은 low
+    expect(rp2040.gpio[1].outputValue).toBe(false);
+    // PIO 상태 머신을 돌리지 않고 CTRL만 써서 SM0의 쓰기가 드러난다
+    rp2040.writeUint32(CTRL, SM2_RESTART);
+    expect(states.map((seen) => seen.at(-1))).toEqual([GPIOPinState.High, GPIOPinState.High]);
+  });
+});
+
 // §3.5.4: 리셋과 SM_RESTART에서 ISR 카운터는 0, OSR 카운터는 32(더 밀어낼 것이 없음)다.
 describe('PIO: 시프트 카운터 초기값 (§3.5.4)', () => {
   it('리셋 직후 OSR 카운터는 32이고 ISR 카운터는 0이다', () => {

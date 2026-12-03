@@ -33,7 +33,11 @@ const CLOCKS_BASE = 0x40008000;
 const CLK_RTC_CTRL = CLOCKS_BASE + 0x6c;
 const CLK_RTC_DIV = CLOCKS_BASE + 0x70;
 const CLK_RTC_ENABLE = 1 << 11;
+const CLK_RTC_KILL = 1 << 10;
 const CLK_RTC_AUXSRC_XOSC = 0x3 << 5;
+
+const RESETS_RESET = 0x4000c000;
+const RESET_BIT_RTC = 1 << 15;
 
 // pico-sdk rtc_init()가 쓰는 값이다. clk_rtc 46875 Hz를 1 Hz로 나눈다(§4.8.4).
 // SDK의 clocks_init()는 clk_rtc를 PLL_USB 48 MHz / 1024로 맞춘다.
@@ -648,6 +652,15 @@ describe('RTC: clk_rtc', () => {
     expect(readDateTime(rp2040).sec).toBe(1);
   });
 
+  it('clk_rtc 생성기를 KILL해도 RTC는 마지막 clk_rtc로 센다', () => {
+    const { clock, rp2040 } = createRP2040();
+    setDateTime(rp2040, START);
+    // 계산값이 0 Hz인 클록은 마지막 값(46875 Hz)을 유지한다
+    rp2040.writeUint32(CLK_RTC_CTRL, CLK_RTC_ENABLE | CLK_RTC_KILL | CLK_RTC_AUXSRC_XOSC);
+    clock.advance(1_000_000);
+    expect(readDateTime(rp2040).sec).toBe(1);
+  });
+
   it('틱 도중 clk_rtc가 바뀌어도 이미 센 시각은 유지된다', () => {
     const { clock, rp2040 } = createRP2040();
     setDateTime(rp2040, START);
@@ -686,6 +699,18 @@ describe('RTC: RTC_0 읽기가 RTC_1을 래치한다', () => {
     rp2040.readUint32(RTC_0);
     clock.advance(2_000_000);
     expect(readDateTime(rp2040)).toMatchObject({ year: 2024, month: 1, day: 1, sec: 0 });
+  });
+
+  it('RTC 블록 리셋은 래치를 지워 RTC_0을 읽기 전의 RTC_1이 현재 날짜를 낸다', () => {
+    const { rp2040 } = createRP2040();
+    setDateTime(rp2040, NEW_YEAR_EVE);
+    rp2040.readUint32(RTC_0);
+    // 칩은 블록이 모두 리셋 중으로 시작한다. 풀었다가 다시 걸어야 리셋이 돈다.
+    rp2040.writeUint32(RESETS_RESET + ATOMIC_CLEAR, RESET_BIT_RTC);
+    rp2040.writeUint32(RESETS_RESET + ATOMIC_SET, RESET_BIT_RTC);
+    rp2040.writeUint32(RESETS_RESET + ATOMIC_CLEAR, RESET_BIT_RTC);
+    setDateTime(rp2040, { ...START, year: 2030 });
+    expect(rp2040.readUint32(RTC_1)).toBe((2030 << 12) | (1 << 8) | 1);
   });
 
   it('RTC_0을 읽기 전에는 RTC_1이 현재 날짜를 낸다', () => {
