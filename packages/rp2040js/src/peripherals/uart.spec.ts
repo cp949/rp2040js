@@ -1,35 +1,33 @@
 import { describe, expect, it } from 'vitest';
+import {
+  UARTIBRD,
+  UARTFBRD,
+  OFFSET_UARTLCR_H,
+  UARTCR,
+  UARTDMACR,
+  UARTEN,
+  TXE,
+  RXE,
+  RXDMAE,
+  TXDMAE,
+  DMAONERR,
+  UART0_DR,
+  DMA_CH0_READ_ADDR,
+  DMA_CH0_WRITE_ADDR,
+  DMA_CH0_TRANS_COUNT,
+  DMA_CH0_CTRL_TRIG,
+  DMA_EN,
+  DMA_INCR_READ,
+  DMA_INCR_WRITE,
+  DMA_TREQ_SEL_SHIFT,
+  DMA_BUSY,
+  DEST_ADDR,
+} from '../../test-utils/uart-test-utils.js';
 import { MockClock } from '../clock/mock-clock.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { DREQChannel } from './dma.js';
 import { RPUART } from './uart.js';
-
-const UARTIBRD = 0x24;
-const UARTFBRD = 0x28;
-const OFFSET_UARTLCR_H = 0x2c;
-const UARTCR = 0x30;
-const UARTDMACR = 0x48;
-
-// UARTCR·UARTDMACR 비트
-const UARTEN = 1 << 0;
-const TXE = 1 << 8;
-const RXE = 1 << 9;
-const RXDMAE = 1 << 0;
-const TXDMAE = 1 << 1;
-const DMAONERR = 1 << 2;
-
-const UART0_DR = 0x40034000;
-const DMA_CH0_READ_ADDR = 0x50000000;
-const DMA_CH0_WRITE_ADDR = 0x50000004;
-const DMA_CH0_TRANS_COUNT = 0x50000008;
-const DMA_CH0_CTRL_TRIG = 0x5000000c;
-const DMA_EN = 1 << 0;
-const DMA_INCR_READ = 1 << 4;
-const DMA_INCR_WRITE = 1 << 5;
-const DMA_TREQ_SEL_SHIFT = 15;
-const DMA_BUSY = 1 << 24;
-const DEST_ADDR = 0x20001000;
 
 describe('UART', () => {
   it('should correctly return wordLength based on UARTLCR_H value', () => {
