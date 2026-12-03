@@ -168,8 +168,8 @@ export class UsbDeviceEndpoint {
   private armRead() {
     const half = this.selectedHalf();
     if (!(half & USB_BUF_CTRL_AVAILABLE) || half & USB_BUF_CTRL_FULL) {
-      // CPU가 준비를 거뒀다(DPRAM 초기화 등). 대기 중이던 요청은 잊는다.
-      this.readPending = false;
+      // 준비가 빠진 쓰기는 대기 중인 요청을 취소하지 않는다. 길이와 PID를 먼저 쓰고 AVAILABLE을 나중에 켜는
+      // 2단계 쓰기에서 요청이 되풀이되면 호스트 응답이 두 번 와서 두 번째 응답을 버리게 된다.
       return;
     }
     if (this.readPending) {

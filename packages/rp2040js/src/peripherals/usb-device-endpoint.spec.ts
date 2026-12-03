@@ -272,11 +272,15 @@ describe('UsbDeviceEndpoint: OUT 전송', () => {
       expect(env.bufferControl() >>> 16).toBe(AVAILABLE0 | 8);
     });
 
-    it('CPU가 준비를 거두면 대기 중이던 요청을 잊고 다시 준비하면 새로 요청한다', () => {
-      env.writeBufferControl(AVAILABLE0 | 8);
-      env.writeBufferControl(0);
-      env.writeBufferControl(AVAILABLE0 | 8);
-      expect(reads(env.events)).toEqual([8, 8]);
+    it('AVAILABLE 없이 쓴 뒤 다시 AVAILABLE을 켜도 대기 중인 요청을 되풀이하지 않는다', () => {
+      // TinyUSB와 pico-sdk는 길이와 PID를 먼저 쓰고 AVAILABLE을 나중에 켜는 2단계로 쓴다.
+      env.writeBufferControl(AVAILABLE0 | 64);
+      env.writeBufferControl(64);
+      env.writeBufferControl(AVAILABLE0 | 64);
+      expect(reads(env.events)).toEqual([64]);
+      env.endpoint.readDone(new Uint8Array([1, 2]));
+      expect(dataAt(0, 2)).toEqual([1, 2]);
+      expect(env.bufferControl() & FULL0).toBe(FULL0);
     });
 
     it('EP0의 길이 0 OUT 요청은 요청 시점에 AVAILABLE을 지우고 BUFF_STATUS를 올리지 않는다', () => {
