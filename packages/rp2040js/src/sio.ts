@@ -202,7 +202,7 @@ export class RPSIO {
         return 0;
       } else {
         this.spinLock |= bitIndexMask;
-        return bitIndexMask;
+        return bitIndexMask >>> 0;
       }
     }
     const blockValue = this.readBlock(offset);
@@ -255,7 +255,7 @@ export class RPSIO {
         // 버스에 접근하는 코어의 번호(§2.3.1.1)
         return this.rp2040.currentCore.index;
       case SPINLOCK_ST:
-        return this.spinLock;
+        return this.spinLock >>> 0;
     }
     this.rp2040.logger.warn(LOG_NAME, `Read from invalid SIO address: ${offset.toString(16)}`);
     return 0xffffffff;
