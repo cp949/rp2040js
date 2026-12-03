@@ -2121,6 +2121,80 @@ describe('PIO: OUT_STICKY·INLINE_OUT_EN·OUT_EN_SEL', () => {
       rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0));
       expect(pads()).toBe(0);
     });
+
+    // §3.5.6.1: 아무도 쓰지 않으면 핀 값은 바뀌지 않는다. 거둔 쓰기가 마지막으로 적용된 값이다.
+    describe('거둬도 마지막으로 적용된 값이 남는다', () => {
+      /** SM1이 sticky로 1111을 내보내고, 가려진 SM0의 SET 0이 이어진 상태 */
+      function hiddenWrite() {
+        const fixture = createPio();
+        fixture.rp2040.writeUint32(SM1_EXECCTRL, (0x1f << 12) | OUT_STICKY);
+        fixture.rp2040.writeUint32(SM1_INSTR, pioSET(PIO_DEST_PINS, 0b1111));
+        fixture.rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0));
+        expect(fixture.pads()).toBe(0b1111);
+        return fixture;
+      }
+
+      it('OUT_STICKY를 끄면 가려졌던 낮은 번호의 값이 아니라 sticky 값이 남는다', () => {
+        const { rp2040, pads } = hiddenWrite();
+        rp2040.writeUint32(SM1_EXECCTRL, 0x1f << 12);
+        expect(pads()).toBe(0b1111);
+      });
+
+      it('SM_RESTART로 거둬도 sticky 값이 남는다', () => {
+        const { rp2040, pads } = hiddenWrite();
+        rp2040.writeUint32(CTRL, SM1_RESTART);
+        expect(pads()).toBe(0b1111);
+      });
+
+      it('낮은 번호 sticky를 끄면 높은 번호가 한 번 쓴 값이 아니라 sticky 값이 남는다', () => {
+        const { rp2040, pads } = createPio();
+        rp2040.writeUint32(SM0_EXECCTRL, (0x1f << 12) | OUT_STICKY);
+        rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0b1111));
+        rp2040.writeUint32(SM1_INSTR, pioSET(PIO_DEST_PINS, 0));
+        expect(pads()).toBe(0b1111);
+        rp2040.writeUint32(SM0_EXECCTRL, 0x1f << 12);
+        expect(pads()).toBe(0b1111);
+      });
+
+      it('방향도 같은 규칙이다', () => {
+        const { rp2040, padsEnable } = createPio();
+        rp2040.writeUint32(SM1_EXECCTRL, (0x1f << 12) | OUT_STICKY);
+        rp2040.writeUint32(SM1_INSTR, pioSET(PIO_DEST_PINDIRS, 0b1111));
+        rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINDIRS, 0));
+        rp2040.writeUint32(SM1_EXECCTRL, 0x1f << 12);
+        expect(padsEnable()).toBe(0b1111);
+      });
+    });
+
+    it('레벨과 방향은 따로 기억한다. 방향 쓰기가 레벨 sticky를 지우지 않는다', () => {
+      const { rp2040, pads, padsEnable } = createPio();
+      rp2040.writeUint32(SM1_EXECCTRL, (0x1f << 12) | OUT_STICKY);
+      rp2040.writeUint32(SM1_INSTR, pioSET(PIO_DEST_PINS, 0b0101));
+      rp2040.writeUint32(SM1_INSTR, pioSET(PIO_DEST_PINDIRS, 0b1111));
+      rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0));
+      rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINDIRS, 0));
+      expect(pads()).toBe(0b0101);
+      expect(padsEnable()).toBe(0b1111);
+    });
+
+    it('sticky 상태 머신 둘이 같은 핀을 쓰면 번호가 높은 쪽이 이긴다', () => {
+      const { rp2040, pads } = createPio();
+      rp2040.writeUint32(SM0_EXECCTRL, (0x1f << 12) | OUT_STICKY);
+      rp2040.writeUint32(SM1_EXECCTRL, (0x1f << 12) | OUT_STICKY);
+      rp2040.writeUint32(SM1_INSTR, pioSET(PIO_DEST_PINS, 0b0101));
+      rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0b1111));
+      expect(pads()).toBe(0b0101);
+    });
+
+    it('PIO 블록 리셋은 sticky를 거둔다', () => {
+      const { rp2040, pads, padsEnable } = createPio();
+      rp2040.writeUint32(SM1_EXECCTRL, (0x1f << 12) | OUT_STICKY);
+      rp2040.writeUint32(SM1_INSTR, pioSET(PIO_DEST_PINS, 0b1111));
+      rp2040.writeUint32(SM1_INSTR, pioSET(PIO_DEST_PINDIRS, 0b1111));
+      rp2040.pio[0].reset();
+      expect(pads()).toBe(0);
+      expect(padsEnable()).toBe(0);
+    });
   });
 
   describe('INLINE_OUT_EN', () => {
@@ -2177,7 +2251,7 @@ describe('PIO: OUT_STICKY·INLINE_OUT_EN·OUT_EN_SEL', () => {
       expect(pads()).toBe(0b0101);
     });
 
-    it('OUT_STICKY와 같이 쓰면 enable 0인 OUT이 내보내던 쓰기를 거둬 낮은 번호 상태 머신의 값이 보인다', () => {
+    it('OUT_STICKY와 같이 쓰면 enable 0인 OUT이 내보내던 쓰기를 거두지만 아무도 쓰지 않으면 값이 그대로다', () => {
       const { rp2040, pads, loadOsr } = createPio();
       rp2040.writeUint32(SM1_EXECCTRL, inline(3) | OUT_STICKY);
       loadOsr(SM1_INSTR, 0b1111);
@@ -2186,7 +2260,32 @@ describe('PIO: OUT_STICKY·INLINE_OUT_EN·OUT_EN_SEL', () => {
       expect(pads()).toBe(0b1111);
       loadOsr(SM1_INSTR, 0b0000);
       rp2040.writeUint32(SM1_INSTR, pioOUT(PIO_DEST_PINS, 4));
+      // §3.5.6.1: 쓰는 상태 머신이 없으면 핀 값은 바뀌지 않는다
+      expect(pads()).toBe(0b1111);
+    });
+
+    it('거둔 뒤에는 낮은 번호 상태 머신의 쓰기가 다시 보인다', () => {
+      const { rp2040, pads, loadOsr } = createPio();
+      rp2040.writeUint32(SM1_EXECCTRL, inline(3) | OUT_STICKY);
+      loadOsr(SM1_INSTR, 0b1111);
+      rp2040.writeUint32(SM1_INSTR, pioOUT(PIO_DEST_PINS, 4));
+      loadOsr(SM1_INSTR, 0b0000);
+      rp2040.writeUint32(SM1_INSTR, pioOUT(PIO_DEST_PINS, 4));
+      rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0b0010));
       expect(pads()).toBe(0b0010);
+    });
+
+    it('enable 0인 OUT PINDIRS는 방향 sticky를 거둔다', () => {
+      const { rp2040, padsEnable, loadOsr } = createPio();
+      rp2040.writeUint32(SM1_EXECCTRL, inline(3) | OUT_STICKY);
+      loadOsr(SM1_INSTR, 0b1111);
+      rp2040.writeUint32(SM1_INSTR, pioOUT(PIO_DEST_PINDIRS, 4));
+      rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINDIRS, 0));
+      expect(padsEnable()).toBe(0b1111);
+      loadOsr(SM1_INSTR, 0b0000);
+      rp2040.writeUint32(SM1_INSTR, pioOUT(PIO_DEST_PINDIRS, 4));
+      rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINDIRS, 0));
+      expect(padsEnable()).toBe(0);
     });
   });
 });
@@ -2274,7 +2373,7 @@ describe('PIO: SMx_INSTR 주입이 바꾼 핀 알림', () => {
     expect(states.at(-1)).toBe(GPIOPinState.Low);
   });
 
-  it('OUT_STICKY를 끄거나 SM_RESTART하면 거둔 쓰기가 바로 GPIO에 반영된다', () => {
+  it('sticky가 가린 쓰기는 GPIO 출력에 나가지 않고, 거두면 이후 쓰기가 바로 반영된다', () => {
     const { rp2040, states } = createPio();
     const OUT_STICKY = 1 << 17;
     // SM1이 sticky로 GPIO3을 high로 잡고 있고 SM0이 low를 쓴다
@@ -2284,8 +2383,13 @@ describe('PIO: SMx_INSTR 주입이 바꾼 핀 알림', () => {
     rp2040.writeUint32(0x502000f0, pioSET(PIO_DEST_PINS, 1));
     rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0));
     expect(states.at(-1)).toBe(GPIOPinState.High);
+    expect(rp2040.gpio[3].outputValue).toBe(true);
+    // 거둬도 마지막으로 적용된 값(sticky 값)이 남는다. 이후 SM0이 쓰면 바로 바뀐다.
     rp2040.writeUint32(0x502000e4, 0x1f << 12);
+    expect(states.at(-1)).toBe(GPIOPinState.High);
+    rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0));
     expect(states.at(-1)).toBe(GPIOPinState.Low);
+    expect(rp2040.gpio[3].outputValue).toBe(false);
   });
 });
 

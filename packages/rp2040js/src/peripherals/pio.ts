@@ -223,7 +223,9 @@ export class StateMachine {
     this.rxFIFO.capacity = FIFO_DEPTH;
     this.outPinValues = 0;
     this.outPinDirection = 0;
-    this.releaseSticky();
+    // 블록 리셋은 RPPIO가 래치도 0으로 돌린다. 접어 넣지 않고 버린다.
+    this.stickyPins = null;
+    this.stickyDirs = null;
     this.waiting = false;
     this.waitType = WaitType.None;
     this.waitIndex = 0;
@@ -415,7 +417,7 @@ export class StateMachine {
         if (this.outWriteEnabled(value)) {
           this.setOutPins(value);
         } else {
-          this.stickyPins = null;
+          this.releaseStickyPins();
         }
         break;
 
@@ -438,7 +440,7 @@ export class StateMachine {
         if (this.outWriteEnabled(value)) {
           this.setOutPinDirs(value);
         } else {
-          this.stickyDirs = null;
+          this.releaseStickyDirs();
         }
         break;
 
@@ -516,10 +518,28 @@ export class StateMachine {
     return !!(this.execCtrl & EXECCTRL_OUT_STICKY);
   }
 
-  /** OUT_STICKY가 내보내던 쓰기를 모두 거둔다. 핀 값은 그대로 남는다. */
+  /**
+   * OUT_STICKY가 내보내던 쓰기를 모두 거둔다.
+   * 핀 레벨·방향은 사이클마다 우선순위로 정해진 쓰기만 반영하는 래치라, 아무도 쓰지 않으면 값이 바뀌지 않는다(§3.5.6.1).
+   * sticky가 가린 다른 상태 머신의 값이 드러나지 않도록 거두는 창을 래치에 접어 넣는다.
+   */
   releaseSticky() {
-    this.stickyPins = null;
-    this.stickyDirs = null;
+    this.releaseStickyPins();
+    this.releaseStickyDirs();
+  }
+
+  private releaseStickyPins() {
+    if (this.stickyPins) {
+      this.pio.commitPinWindow(this.stickyPins, 'values');
+      this.stickyPins = null;
+    }
+  }
+
+  private releaseStickyDirs() {
+    if (this.stickyDirs) {
+      this.pio.commitPinWindow(this.stickyDirs, 'directions');
+      this.stickyDirs = null;
+    }
   }
 
   /** OUT/SET이 핀 레벨을 쓴다. OUT_STICKY면 이 쓰기를 기억해 계속 내보낸다. */
@@ -1056,7 +1076,7 @@ export class StateMachine {
     this.outputShiftCount = 32;
     this.inputShiftReg = 0;
     this.cancelWait();
-    // OUT_STICKY가 내보내던 쓰기를 거둔다. 핀 값은 그대로 남는다(표 390 SM_RESTART).
+    // OUT_STICKY가 내보내던 쓰기를 거둔다. 핀 값은 마지막으로 적용된 값이 남는다(표 390 SM_RESTART).
     this.releaseSticky();
   }
 
@@ -1500,6 +1520,12 @@ export class RPPIO extends BasePeripheral implements Peripheral {
       }
     }
     return (value & 0x3fffffff) >>> 0;
+  }
+
+  /** 핀 창의 값을 래치(`pinValues`·`pinDirections`)에 접어 넣는다. 거둔 OUT_STICKY 쓰기를 마지막 적용값으로 남긴다. */
+  commitPinWindow(window: { mask: number; shifted: number }, target: 'values' | 'directions') {
+    const key = target === 'values' ? 'pinValues' : 'pinDirections';
+    this[key] = ((this[key] & ~window.mask) | window.shifted) & 0x3fffffff;
   }
 
   pinValuesChanged(value: number, firstPin: number, count: number) {
