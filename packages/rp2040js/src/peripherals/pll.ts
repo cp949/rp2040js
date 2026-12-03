@@ -107,7 +107,7 @@ export class RPPLL extends BasePeripheral implements Peripheral, ClockSource {
   readUint32(offset: number) {
     switch (offset) {
       case PLL_CS:
-        return (this.cs & ~PLL_CS_LOCK) | (this.vcoRunning ? PLL_CS_LOCK : 0);
+        return ((this.cs & ~PLL_CS_LOCK) | (this.vcoRunning ? PLL_CS_LOCK : 0)) >>> 0;
       case PLL_PWR:
         return this.pwr;
       case PLL_FBDIV_INT:
