@@ -423,7 +423,7 @@ export class RPUSBController extends BasePeripheral {
         if (this.hostMode && this.interrupts.raw & INTR_HOST_CONN_DIS) {
           this.interrupts.clear(INTR_HOST_CONN_DIS);
         }
-        return this.sieStatus;
+        return this.sieStatus >>> 0;
       case INT_EP_CTRL:
         return this.intEpCtrl;
       case BUFF_STATUS:
@@ -439,7 +439,7 @@ export class RPUSBController extends BasePeripheral {
       case NAK_POLL:
         return this.nakPoll;
       case EP_STATUS_STALL_NAK:
-        return this.epStatusStallNak;
+        return this.epStatusStallNak >>> 0;
       case USB_PWR:
         return this.usbPwr;
     }
