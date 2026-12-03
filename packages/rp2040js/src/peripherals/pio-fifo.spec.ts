@@ -1,3 +1,7 @@
+// PioFifoPair(TX·RX FIFO 한 쌍)의 규칙을 칩 없이 확인한다. Vitest의 Node 환경에서 실행한다.
+// 규칙은 docs/design/22-pio-fifo.md에 있다. 상태 머신·레지스터와 이어지는 동작은 pio.spec.ts가 확인한다.
+// 가상 시계가 필요 없다. FIFO 접근은 모두 동기 호출이다.
+
 import { describe, expect, it } from 'vitest';
 import {
   FDEBUG_RXSTALL,
@@ -7,7 +11,10 @@ import {
   PioFifoPair,
 } from './pio-fifo.js';
 
-// 칩 없이 FIFO 규칙만 확인한다. DREQ와 인터럽트 알림은 기록 배열로 받는다.
+/**
+ * 리셋한 FIFO 한 쌍과 호출 기록을 만든다.
+ * 기록은 TX·RX DREQ 레벨과 인터럽트 알림 횟수다. 생성 때 리셋이 낸 DREQ 기록은 비워 둔다.
+ */
 function createFifos() {
   const log = { tx: [] as boolean[], rx: [] as boolean[], levelsChanged: 0 };
   const fifos = new PioFifoPair({
@@ -21,6 +28,7 @@ function createFifos() {
   return { fifos, log };
 }
 
+// 깊이 4칸과 가득 참·빔에 따른 DREQ 레벨을 고정한다(§3.5.3).
 describe('PioFifoPair: 깊이와 DREQ', () => {
   it('리셋 직후 TX는 비어 있고 RX도 비어 있다', () => {
     const { fifos } = createFifos();
@@ -79,6 +87,7 @@ describe('PioFifoPair: 깊이와 DREQ', () => {
   });
 });
 
+// 인터럽트 알림은 INTR의 TXNFULL·RXNEMPTY가 바뀔 때만 나간다. 예외는 FJOIN 변경이며 조건 없이 알린다.
 describe('PioFifoPair: 인터럽트 알림', () => {
   it('TX는 가득 참과 아님 사이가 바뀔 때만 알린다', () => {
     const { fifos, log } = createFifos();
@@ -127,6 +136,7 @@ describe('PioFifoPair: 인터럽트 알림', () => {
   });
 });
 
+// FJOIN은 한쪽 FIFO를 8칸으로 합치고 반대쪽을 0칸으로 만든다. 깊이를 바꾸면 두 FIFO를 비운다.
 describe('PioFifoPair: FJOIN', () => {
   it('FJOIN_TX는 TX를 8칸으로 하고 RX를 0칸으로 만든다', () => {
     const { fifos } = createFifos();
@@ -178,6 +188,7 @@ describe('PioFifoPair: FJOIN', () => {
   });
 });
 
+// FDEBUG의 네 비트를 세우는 조건과 멈춤 래치의 해제를 고정한다.
 describe('PioFifoPair: FDEBUG', () => {
   it('가득 찬 TX에 쓰면 값을 버리고 TXOVER를 세운다', () => {
     const { fifos } = createFifos();

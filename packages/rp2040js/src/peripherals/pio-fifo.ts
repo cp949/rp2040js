@@ -3,9 +3,11 @@ import { FIFO } from '../utils/fifo.js';
 /**
  * 상태 머신 하나의 TX·RX FIFO 한 쌍과 거기에 딸린 부수효과.
  *
- * 규칙은 docs/design/22-pio-fifo.md에 있다. 칩 모델을 import하지 않고 DREQ 레벨과 인터럽트 알림만 `PioFifoLines`로 받는다.
+ * 규칙은 docs/design/22-pio-fifo.md에 있다.
+ * 칩 모델을 import하지 않고 DREQ 레벨과 인터럽트 알림만 `PioFifoLines`로 받는다.
  * - FIFO가 바뀌면 DREQ 레벨을 알린다. TX는 "차지 않음", RX는 "비지 않음"이 요청 조건이다(§3.5.3).
- * - INTR의 TXNFULL·RXNEMPTY가 바뀌는 순간(TX가 가득 참과 아님 사이, RX가 빔과 아님 사이)에만 인터럽트 알림을 보낸다.
+ * - INTR의 TXNFULL·RXNEMPTY가 바뀌는 순간에만 인터럽트 알림을 보낸다.
+ *   TX가 가득 참과 아님 사이, RX가 빔과 아님 사이가 해당한다.
  * - FDEBUG의 TXOVER·RXUNDER·TXSTALL·RXSTALL을 이 상태 머신 몫으로 기록한다(PIO_FDEBUG 레지스터).
  */
 
