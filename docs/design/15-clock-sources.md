@@ -9,7 +9,7 @@
 | 소스 상태(`running`, `frequency`, `onChange`) 제공    | `RPXOSC`, `RPROSC`, `RPPLL`이 각자 `ClockSource`를 구현한다. PLL_SYS·PLL_USB는 같은 `RPPLL`이다.       |
 | 소스를 보고 clk_ref·clk_sys·clk_peri·clk_adc를 계산   | `RPClocks`. `source(name)`으로 소스 객체를 찾는다.                                                     |
 | 소스 변경 구독                                        | `RPClocks`. XOSC·ROSC는 `registerSource()`로, PLL은 생성자에서 구독한다.                               |
-| 소스와 클록 주파수를 재는 주파수 카운터 FC0           | `RPClocks`. 레지스터는 CLOCKS 블록의 0x80~0x9c다.                                                      |
+| 소스와 클록 주파수를 재는 주파수 카운터 FC0           | `ClockFrequencyCounter`. 레지스터는 CLOCKS 블록의 0x80~0x9c이고 `RPClocks`가 이 범위만 넘긴다.         |
 | clk_sys 소스가 멈췄을 때 clk_ref로 되돌리는 클록 복구 | `ClockResus`. 멈춤 판정은 소스의 `running`을 읽는 `RPClocks`가 맡는다([클록 복구](17-clock-resus.md)). |
 
 중앙 모듈은 없다. 소스마다 자기 상태를 직접 낸다. `ClockSourceNotifier`는 구독자 목록만 가진 작은 도우미다.
@@ -90,6 +90,7 @@ CLOCKS 블록의 FC0 레지스터(0x80~0x9c)는 표 240~247의 필드 폭과 리
 | FC0_STATUS   | 0x98   | RO                   | 0         |
 | FC0_RESULT   | 0x9c   | KHZ[29:5], FRAC[4:0] | 0         |
 
+- `ClockFrequencyCounter`는 소스 조회(`source`)와 클록 주파수 조회(`frequency`)만 주입받는다. `RP2040`과 `RPClocks`를 가져오지 않는다.
 - FC0_SRC 쓰기가 측정을 시작하고 즉시 끝낸다. DONE=1, RUNNING=0, WAITING=0이다. 가상 시계로 측정 구간을 흉내 내지 않는다.
 - FC0_STATUS 비트: PASS[0], DONE[4], RUNNING[8], WAITING[12], FAIL[16], SLOW[20], FAST[24], DIED[28].
 
@@ -137,4 +138,5 @@ CLOCKS 블록의 FC0 레지스터(0x80~0x9c)는 표 240~247의 필드 폭과 리
 - `packages/rp2040js/src/peripherals/pll.spec.ts`가 PWR·LOCK·주파수·`onChange`와 꺼진 PLL에서 clk_sys가 마지막 값을 유지하는지 확인한다.
 - `packages/rp2040js/src/peripherals/xosc.spec.ts`와 `rosc.spec.ts`가 `running`·`frequency`·`onChange`를 확인한다. `rosc.spec.ts`는 DIV 주파수, clk_ref 추종, RANDOMBIT도 확인한다.
 - `packages/rp2040js/src/peripherals/clocks-fc0.spec.ts`가 FC0 레지스터, 소스별 측정, DIED, PASS·SLOW·FAST 경계, pico-sdk 호출 순서를 확인한다.
+- `packages/rp2040js/src/clock-frequency-counter.spec.ts`가 칩 없이 가짜 소스·가짜 주파수 조회로 레지스터 폭, 소스·클록별 조회, DIED, PASS·SLOW·FAST 경계를 확인한다.
 - MicroPython `os.urandom`이 서로 다른 바이트를 내는지는 [외부 펌웨어 호환성](../firmware-compatibility.md)에 있다.
