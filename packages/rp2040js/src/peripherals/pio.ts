@@ -1197,7 +1197,7 @@ export class RPPIO extends BasePeripheral implements Peripheral {
 
   /**
    * GPIO 입력이 바뀌었음을 알린다.
-   * 켜져 있고 이 핀을 WAIT PIN으로 기다리는 상태 머신만 멈춤 조건을 다시 확인한다.
+   * 켜져 있고 이 핀을 WAIT GPIO·PIN으로 기다리는 상태 머신만 멈춤 조건을 다시 확인한다.
    */
   gpioOnInput(index: number) {
     for (const machine of this.machines) {
