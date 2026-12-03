@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestDriver } from '../../test-utils/create-test-driver.js';
 import { ICortexTestDriver } from '../../test-utils/test-driver.js';
+import { MockClock } from '../clock/mock-clock.js';
 import { SimulationClock } from '../clock/simulation-clock.js';
+import { GPIOPinState } from '../gpio-pin.js';
 import { IRQ as IRQ_NUMBER } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
 import { Simulator } from '../simulator.js';
@@ -2186,6 +2188,141 @@ describe('PIO: OUT_STICKY·INLINE_OUT_EN·OUT_EN_SEL', () => {
       rp2040.writeUint32(SM1_INSTR, pioOUT(PIO_DEST_PINS, 4));
       expect(pads()).toBe(0b0010);
     });
+  });
+});
+
+// §3.5.6.1: 같은 사이클에 여러 상태 머신이 같은 핀을 쓰면 번호가 높은 쪽이 이긴다. 쓰지 않은 사이클에는 값이 그대로다.
+describe('PIO: 같은 핀을 쓰는 상태 머신 우선순위 (§3.5.6.1)', () => {
+  const SM1_PINCTRL = 0x502000f4;
+
+  function createPio(programs: number[][]) {
+    const rp2040 = new RP2040(new MockClock());
+    const pio = rp2040.pio[0];
+    let slot = 0;
+    programs.forEach((program, machine) => {
+      const start = slot;
+      program.forEach((opcode) => rp2040.writeUint32(INSTR_MEM0 + slot++ * 4, opcode));
+      // 프로그램 끝에서 되돌아가지 않도록 wrap을 프로그램 범위로 둔다
+      const execctrl =
+        ((slot - 1) << EXECCTRL_WRAP_TOP_SHIFT) | (start << EXECCTRL_WRAP_BOTTOM_SHIFT);
+      rp2040.writeUint32(0x502000cc + machine * 0x18, execctrl);
+      rp2040.writeUint32(0x502000dc + machine * 0x18, 1 << SET_COUNT_SHIFT);
+      rp2040.writeUint32(0x502000d8 + machine * 0x18, pioJMP(PIO_COND_ALWAYS, start));
+      pio.machines[machine].enabled = true;
+    });
+    return { rp2040, pio };
+  }
+
+  it('같은 사이클의 쓰기는 번호가 낮은 상태 머신부터 적용되어 높은 번호가 이긴다', () => {
+    const { pio } = createPio([[pioSET(PIO_DEST_PINS, 1)], [pioSET(PIO_DEST_PINS, 0)]]);
+    pio.step();
+    expect(pio.pinValues & 1).toBe(0);
+  });
+
+  it('높은 번호 상태 머신이 쓰지 않는 사이클에는 낮은 번호의 쓰기가 보인다', () => {
+    // SM1은 첫 사이클에 0을 쓰고 이후에는 NOP처럼 SET X만 한다
+    const { pio } = createPio([
+      [pioSET(PIO_DEST_X, 0), pioSET(PIO_DEST_PINS, 1)],
+      [pioSET(PIO_DEST_PINS, 0), pioSET(PIO_DEST_X, 0)],
+    ]);
+    pio.step();
+    expect(pio.pinValues & 1).toBe(0); // 두 SM 모두 첫 명령: SM0은 SET X, SM1은 핀 0 쓰기
+    pio.step();
+    expect(pio.pinValues & 1).toBe(1); // SM0만 핀을 쓴다
+  });
+
+  it('가상 시계가 여러 사이클을 한 번에 진행해도 같은 사이클에서는 높은 번호가 이긴다', () => {
+    const { rp2040, pio } = createPio([
+      [pioSET(PIO_DEST_PINS, 1), pioSET(PIO_DEST_PINS, 1)],
+      [pioSET(PIO_DEST_PINS, 0), pioSET(PIO_DEST_PINS, 0)],
+    ]);
+    const clock = rp2040.clock as MockClock;
+    clock.advance(1000);
+    expect(pio.pinValues & 1).toBe(0);
+  });
+
+  it('블록이 다른 PIO는 서로 다른 FUNCSEL로 선택되어 합쳐지지 않는다', () => {
+    const rp2040 = new RP2040();
+    rp2040.writeUint32(0x50200000 + 0xd8, pioSET(PIO_DEST_PINS, 1));
+    rp2040.writeUint32(0x50300000 + 0xd8, pioSET(PIO_DEST_PINS, 0));
+    expect(rp2040.pio[0].pinValues & 1).toBe(1);
+    expect(rp2040.pio[1].pinValues & 1).toBe(0);
+  });
+});
+
+// SMx_INSTR는 명령을 바로 실행한다(표 394). 주입한 명령이 바꾼 핀도 바로 GPIO에 나가야 한다.
+describe('PIO: SMx_INSTR 주입이 바꾼 핀 알림', () => {
+  const GPIO3_CTRL = 0x40014000 + 3 * 8 + 4;
+  const FUNCSEL_PIO0 = 6;
+
+  function createPio() {
+    const rp2040 = new RP2040();
+    rp2040.writeUint32(GPIO3_CTRL, FUNCSEL_PIO0);
+    // SET은 GPIO3 하나
+    rp2040.writeUint32(SM0_PINCTRL, (1 << SET_COUNT_SHIFT) | (3 << SET_COUNT_BASE));
+    const states: GPIOPinState[] = [];
+    rp2040.gpio[3].addListener((state) => states.push(state));
+    return { rp2040, states };
+  }
+
+  it('주입한 SET PINDIRS·SET PINS가 다음 step() 전에 GPIO 핀에 나간다', () => {
+    const { rp2040, states } = createPio();
+    rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINDIRS, 1));
+    rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 1));
+    expect(states.at(-1)).toBe(GPIOPinState.High);
+    rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0));
+    expect(states.at(-1)).toBe(GPIOPinState.Low);
+  });
+
+  it('OUT_STICKY를 끄거나 SM_RESTART하면 거둔 쓰기가 바로 GPIO에 반영된다', () => {
+    const { rp2040, states } = createPio();
+    const OUT_STICKY = 1 << 17;
+    // SM1이 sticky로 GPIO3을 high로 잡고 있고 SM0이 low를 쓴다
+    rp2040.writeUint32(0x502000f4, (1 << SET_COUNT_SHIFT) | (3 << SET_COUNT_BASE));
+    rp2040.writeUint32(0x502000e4, (0x1f << 12) | OUT_STICKY);
+    rp2040.writeUint32(0x502000f0, pioSET(PIO_DEST_PINDIRS, 1));
+    rp2040.writeUint32(0x502000f0, pioSET(PIO_DEST_PINS, 1));
+    rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0));
+    expect(states.at(-1)).toBe(GPIOPinState.High);
+    rp2040.writeUint32(0x502000e4, 0x1f << 12);
+    expect(states.at(-1)).toBe(GPIOPinState.Low);
+  });
+});
+
+// §3.5.4: 리셋과 SM_RESTART에서 ISR 카운터는 0, OSR 카운터는 32(더 밀어낼 것이 없음)다.
+describe('PIO: 시프트 카운터 초기값 (§3.5.4)', () => {
+  it('리셋 직후 OSR 카운터는 32이고 ISR 카운터는 0이다', () => {
+    const rp2040 = new RP2040();
+    const sm = rp2040.pio[0].machines[0];
+    expect(sm.outputShiftCount).toBe(32);
+    expect(sm.inputShiftCount).toBe(0);
+  });
+
+  it('SM_RESTART는 OSR 카운터를 32, ISR 카운터를 0으로 둔다', () => {
+    const rp2040 = new RP2040();
+    const sm = rp2040.pio[0].machines[0];
+    rp2040.writeUint32(SM0_INSTR, pioOUT(PIO_DEST_NULL, 4));
+    rp2040.writeUint32(SM0_INSTR, pioIN(PIO_SRC_NULL, 4));
+    sm.outputShiftCount = 4;
+    rp2040.writeUint32(CTRL, 1 << 4);
+    expect(sm.outputShiftCount).toBe(32);
+    expect(sm.inputShiftCount).toBe(0);
+  });
+
+  it('리셋 직후 autopull은 첫 OUT에서 TX FIFO를 OSR로 채운다', () => {
+    const rp2040 = new RP2040();
+    const sm = rp2040.pio[0].machines[0];
+    rp2040.writeUint32(
+      SM0_SHIFTCTRL,
+      SHIFTCTRL_AUTOPULL | OUT_SHIFTDIR | (8 << SHIFTCTRL_PULL_THRESH_SHIFT) | (3 << 18),
+    );
+    rp2040.writeUint32(TXF0, 0xa5);
+    rp2040.writeUint32(0x502000d8, pioSET(PIO_DEST_X, 0)); // 주입 명령은 autopull을 확인하지 않는다
+    rp2040.writeUint32(INSTR_MEM0, pioOUT(PIO_DEST_X, 8));
+    sm.enabled = true;
+    rp2040.writeUint32(0x502000d8, pioJMP(PIO_COND_ALWAYS, 0));
+    rp2040.pio[0].step();
+    expect(sm.x).toBe(0xa5);
   });
 });
 

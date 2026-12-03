@@ -207,7 +207,8 @@ export class StateMachine {
     this.inputShiftReg = 0;
     this.inputShiftCount = 0;
     this.outputShiftReg = 0;
-    this.outputShiftCount = 0;
+    // 리셋과 SM_RESTART에서 OSR 카운터는 32다. 더 밀어낼 비트가 없다(§3.5.4).
+    this.outputShiftCount = 32;
     this.delayCounter = 0;
     this.execOpcode = 0;
     this.execValid = false;
@@ -995,8 +996,10 @@ export class StateMachine {
       case SM0_EXECCTRL:
         // 비트 6:5는 예약이고 EXEC_STALLED[31]은 RO다(표 391).
         this.execCtrl = ((value & 0x7fffff9f) | (this.execCtrl & 0x80000000)) >>> 0;
-        if (!this.outSticky) {
+        if (!this.outSticky && (this.stickyPins || this.stickyDirs)) {
           this.releaseSticky();
+          // 거둔 쓰기가 가리던 핀이 바로 바뀐다
+          this.pio.checkChangedPins();
         }
         break;
       case SM0_SHIFTCTRL:
@@ -1026,6 +1029,8 @@ export class StateMachine {
         if (this.waiting) {
           this.execCtrl |= EXECCTRL_EXEC_STALLED;
         }
+        // 주입한 명령은 바로 실행된다(표 394). 바뀐 핀도 다음 step()을 기다리지 않고 GPIO에 알린다
+        this.pio.checkChangedPins();
         break;
       case SM0_PINCTRL:
         this.pinCtrl = value;
@@ -1436,6 +1441,8 @@ export class RPPIO extends BasePeripheral implements Peripheral {
             this.machines[index].clkDivRestart();
           }
         }
+        // SM_RESTART가 OUT_STICKY 쓰기를 거두면 가려졌던 핀이 바뀐다
+        this.checkChangedPins();
         break;
       }
       case FDEBUG:
