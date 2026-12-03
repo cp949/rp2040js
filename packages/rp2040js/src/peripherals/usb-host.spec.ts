@@ -1,5 +1,5 @@
 // RP2040이 USB 호스트로 동작할 때 장치로 보내는 트랜잭션을 확인한다: SETUP·IN·OUT 처리, 컨트롤 전송 상태,
-// NAK·STALL 기록, SOF, 인터럽트 엔드포인트 폴링. 호스트 모드의 SIE_CTRL SC 비트와 컨트롤 IN 데이터 경로는 usb.spec.ts가 다룬다.
+// NAK·STALL 기록, SOF, 인터럽트 엔드포인트 폴링. 호스트 모드의 SIE_CTRL SC 비트와 컨트롤 IN 데이터 경로는 usb-host-control.spec.ts가 다룬다.
 import { describe, expect, it } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
 import { RP2040 } from '../rp2040.js';

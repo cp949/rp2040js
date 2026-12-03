@@ -120,5 +120,5 @@ IN 데이터 단계가 있는 컨트롤 전송은 호스트가 길이 0 OUT 패�
 ## 검증
 
 - `usb-device-endpoint.spec.ts`: DPRAM 배열과 이벤트 기록기만으로 IN·OUT 규칙, 버퍼 선택(buf0 → buf1 → buf0, RESET_SEL, 단일 버퍼), 끝난 버퍼 통지와 재통지, 인터럽트 빈도(EP0 포함), LAST_BUFF를 확인한다.
-- `usb.spec.ts`: 버스 경유 DPRAM 쓰기부터 BUFF_STATUS·BUFF_CPU_SHOULD_HANDLE·SIE_STATUS·INTR까지의 컨트롤러 동작을 확인한다.
+- `usb-device-buffer.spec.ts`: 버스 경유 DPRAM 쓰기부터 BUFF_STATUS·BUFF_CPU_SHOULD_HANDLE·SIE_STATUS·INTR까지의 컨트롤러 동작을 확인한다.
 - `usb/cdc.spec.ts`와 `pnpm test:kaluma`·`test:mcujs`·`test:picoruby`: 실제 펌웨어(TinyUSB)가 이 규칙으로 열거되고 USB CDC REPL이 동작하는지 확인한다.

@@ -65,4 +65,4 @@ STALL 인터럽트(`SIE_STATUS.STALL_REC` → `INTR.STALL`)는 `ack`·`nak`·`st
 
 - `usb-host.spec.ts`: 컨트롤러를 거쳐 SETUP·IN·OUT·SOF·인터럽트 엔드포인트의 관측 가능한 동작을 고정한다.
 - `usb-host-engine.spec.ts`: 가짜 포트로 알림 순서와 알람 취소를 확인한다.
-- `usb.spec.ts`: 호스트 모드의 SIE_CTRL SC 비트와 컨트롤 IN 데이터 경로를 확인한다.
+- `usb-host-control.spec.ts`: 호스트 모드의 ADDR_ENDP 예약 비트, SIE_CTRL SC 비트, 컨트롤 IN 데이터 경로를 확인한다.
