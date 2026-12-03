@@ -271,14 +271,17 @@ export class RPDMAChannel {
     }
     if (ctrl & INCR_READ) {
       if (ringMask && !(ctrl & RING_SEL)) {
-        this.readAddr = (this.readAddr & ~ringMask) | ((this.readAddr + dataSize) & ringMask);
+        // 비트 31이 1인 주소(SIO 등)에서 & | 결과가 음수가 되지 않게 부호 없는 값으로 저장한다
+        this.readAddr =
+          ((this.readAddr & ~ringMask) | ((this.readAddr + dataSize) & ringMask)) >>> 0;
       } else {
         this.readAddr += dataSize;
       }
     }
     if (ctrl & INCR_WRITE) {
       if (ringMask && ctrl & RING_SEL) {
-        this.writeAddr = (this.writeAddr & ~ringMask) | ((this.writeAddr + dataSize) & ringMask);
+        this.writeAddr =
+          ((this.writeAddr & ~ringMask) | ((this.writeAddr + dataSize) & ringMask)) >>> 0;
       } else {
         this.writeAddr += dataSize;
       }
