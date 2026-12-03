@@ -659,6 +659,25 @@ describe('RPClocks: clk_peri와 UART', () => {
     expect(seen).toEqual([115177]); // 48e6 / (26.046875 * 16), rounded
   });
 
+  it('수신 시간 초과 대기 중에 clk_peri가 바뀌면 남은 시간이 새 주파수를 따른다', () => {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    usb48(rp2040);
+    rp2040.writeUint32(UARTIBRD, 26);
+    rp2040.writeUint32(UARTFBRD, 3);
+    rp2040.writeUint32(UARTLCR_H, 0x70);
+    rp2040.writeUint32(UART0_BASE + 0x30, 0x301); // UARTEN, TXE, RXE
+    const uart = rp2040.uart[0];
+    const rtris = () => rp2040.readUint32(UART0_BASE + 0x3c) & (1 << 6);
+    uart.feedByte(0x41);
+    // 기본 clk_peri(clk_sys)로는 32비트가 약 106 µs다. 바꾼 뒤 48 MHz에서는 약 277.8 µs다.
+    rp2040.writeUint32(CLK_PERI_CTRL, CLK_PERI_ENABLE | CLK_PERI_AUXSRC_PLL_USB);
+    clock.advance(277);
+    expect(rtris()).toBe(0);
+    clock.advance(1);
+    expect(rtris()).toBe(1 << 6);
+  });
+
   it('펌웨어가 분주기를 설정하지 않은 UART에는 알리지 않는다', () => {
     const rp2040 = new RP2040(new MockClock());
     usb48(rp2040);
