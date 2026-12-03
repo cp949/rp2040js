@@ -519,3 +519,18 @@ describe('RPROSC: COUNT', () => {
     expect(rp2040.readUint32(COUNT)).toBe(0);
   });
 });
+
+describe('RPROSC: 비트 31이 서도 부호 없는 값으로 읽는다', () => {
+  it('리셋 직후 STATUS는 STABLE(bit 31)과 ENABLED를 부호 없이 읽는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    expect(rp2040.readUint32(STATUS)).toBe(0x80001000);
+  });
+
+  it('FREQA와 FREQB는 PASSWD가 bit 31을 포함해도 부호 없이 읽는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(FREQA, 0x96967777);
+    rp2040.writeUint32(FREQB, 0x96967777);
+    expect(rp2040.readUint32(FREQA)).toBe(0x96967777);
+    expect(rp2040.readUint32(FREQB)).toBe(0x96967777);
+  });
+});

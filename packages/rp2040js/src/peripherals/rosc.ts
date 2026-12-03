@@ -223,10 +223,10 @@ export class RPROSC extends BasePeripheral implements Peripheral, DormantOscilla
         return Math.max(0, Math.ceil(this.countRemaining - COUNT_TOLERANCE));
 
       case ROSC_FREQA:
-        return this.freqa;
+        return this.freqa >>> 0;
 
       case ROSC_FREQB:
-        return this.freqb;
+        return this.freqb >>> 0;
 
       case ROSC_DORMANT:
         return this.dormant;
@@ -245,7 +245,7 @@ export class RPROSC extends BasePeripheral implements Peripheral, DormantOscilla
         if (this.enabled) {
           status |= STATUS_ENABLED;
         }
-        return status;
+        return status >>> 0;
       }
     }
 
