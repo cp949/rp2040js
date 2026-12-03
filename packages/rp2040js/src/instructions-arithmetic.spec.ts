@@ -1,5 +1,6 @@
 // Thumb 산술·비교 명령의 결과값과 N·Z·C·V 플래그를 확인한다: adcs, add·adds, adr, cmp·cmn, muls, rsbs, sbcs, sub·subs.
-// 경계: SP·PC를 대상으로 하는 add는 이 파일에 둔다. mov·movs는 instructions-branch-system.spec.ts에 둔다.
+// 경계: SP·PC를 대상으로 하는 add는 이 파일에 둔다. mov·movs는 레지스터 이동이라 instructions-branch-system.spec.ts에 둔다.
+// 환경에 따라 에뮬레이터에서, TEST_GDB_SERVER가 있으면 GDB로 연결한 실물 칩에서 실행한다.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestDriver } from '../test-utils/create-test-driver.js';
 import {

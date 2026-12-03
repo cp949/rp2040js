@@ -1,4 +1,4 @@
-// 명령어 시험이 함께 쓰는 레지스터 번호, 예외 번호, 명령 하나를 실행하는 보조 함수.
+// 명령어 시험이 함께 쓰는 레지스터 번호와 명령 하나를 실행하는 보조 함수.
 // 시험 전용이라 `src`의 공개 진입점에서 내보내지 않는다.
 import { ICortexRegisters, ICortexTestDriver } from './test-driver.js';
 
@@ -18,11 +18,10 @@ export const sp = 13;
 export const lr = 14;
 export const pc = 15;
 
-export const VTOR = 0xe000ed08;
-export const EXC_SVCALL = 11;
-
-// PC를 0x20000000에 맞추고 그 RAM에 명령 하나를 쓴 뒤, 초기 레지스터를 넣고 한 단계 실행해 레지스터를 돌려준다.
-// 16비트를 넘는 값은 32비트 Thumb-2 명령으로 보고 워드로 쓴다. 32비트 명령은 두 번째 하프워드가 0이 아니다.
+/**
+ * PC를 0x20000000에 맞추고 그 RAM에 명령 하나를 쓴 뒤, 초기 레지스터를 넣고 한 단계 실행해 레지스터를 돌려준다.
+ * 16비트를 넘는 값은 32비트 Thumb-2 명령으로 보고 워드로 쓴다. 32비트 명령은 두 번째 하프워드가 0이 아니다.
+ */
 export async function runSingleInstruction(
   cpu: ICortexTestDriver,
   opcode: number,

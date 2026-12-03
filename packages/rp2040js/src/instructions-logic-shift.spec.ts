@@ -1,4 +1,6 @@
-// Thumb 논리·시프트·회전·바이트 순서·부호/영 확장·비트 시험 명령의 결과값과 플래그를 확인한다: ands, bics, eors, orrs, mvns, tst, asrs, lsls, lsrs, ror, rev·rev16·revsh, sxtb·sxth, uxtb·uxth.
+// Thumb 논리·시프트·회전·바이트 순서·부호/영 확장·비트 시험 명령의 결과값과 플래그를 확인한다.
+// 대상: ands, bics, eors, orrs, mvns, tst, asrs, lsls, lsrs, ror, rev·rev16·revsh, sxtb·sxth, uxtb·uxth.
+// 환경에 따라 에뮬레이터에서, TEST_GDB_SERVER가 있으면 GDB로 연결한 실물 칩에서 실행한다.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestDriver } from '../test-utils/create-test-driver.js';
 import {

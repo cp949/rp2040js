@@ -1,10 +1,9 @@
 // Thumb 분기, 레지스터 이동, 특수 레지스터, 예외, 배리어·힌트 명령을 확인한다: b·bl·blx·bx, mov·movs, mrs·msr, svc, dmb·dsb·isb, nop·wfi·yield.
-// 경계: mov·movs는 SP·PC로 쓰는 경우가 있어 이 파일에 모은다.
+// 경계: 레지스터 이동(mov·movs)은 특수 레지스터 이동(mrs·msr)과 함께 이 파일에 둔다.
+// 환경에 따라 에뮬레이터에서, TEST_GDB_SERVER가 있으면 GDB로 연결한 실물 칩에서 실행한다.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestDriver } from '../test-utils/create-test-driver.js';
 import {
-  EXC_SVCALL,
-  VTOR,
   lr,
   pc,
   r0,
@@ -36,6 +35,9 @@ import {
   opcodeWFI,
   opcodeYIELD,
 } from './utils/assembler.js';
+
+const VTOR = 0xe000ed08;
+const EXC_SVCALL = 11;
 
 describe('Cortex-M0+ Instruction Set', () => {
   let cpu: ICortexTestDriver;

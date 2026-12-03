@@ -1,5 +1,6 @@
 // Thumb 메모리 접근 명령의 값과 주소 계산을 확인한다: ldr·ldrb·ldrh·ldrsb·ldrsh, str·strb·strh, ldmia·stmia, push·pop.
 // 경계: PC를 쓰는 pop은 이 파일에 둔다. PC 상대 주소를 만드는 adr은 instructions-arithmetic.spec.ts에 둔다.
+// 환경에 따라 에뮬레이터에서, TEST_GDB_SERVER가 있으면 GDB로 연결한 실물 칩에서 실행한다.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestDriver } from '../test-utils/create-test-driver.js';
 import {
