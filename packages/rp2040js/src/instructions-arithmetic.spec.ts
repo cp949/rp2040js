@@ -333,7 +333,7 @@ describe('Cortex-M0+ Instruction Set', () => {
   });
 
   it('`rsbs r0, r3`는 r3=100이면 -100을 만들고 N을 켜며 C를 끈다', async () => {
-    // This instruction is also calledasync  `negs`
+    // This instruction is also called `negs`
     const registers = await runSingle(opcodeRSBS(r0, r3), { r3: 100 });
     expect(registers.r0 | 0).toEqual(-100);
     expect(registers.N).toEqual(true);
@@ -343,7 +343,7 @@ describe('Cortex-M0+ Instruction Set', () => {
   });
 
   it('`rsbs r0, r3`는 r3=0이면 0을 만들고 Z와 C를 켠다', async () => {
-    // This instruction is also calledasync  `negs`
+    // This instruction is also called `negs`
     const registers = await runSingle(opcodeRSBS(r0, r3), { r3: 0 });
     expect(registers.r0 | 0).toEqual(0);
     expect(registers.N).toEqual(false);

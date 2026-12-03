@@ -15,12 +15,12 @@ export const CLK_RTC_DIV = CLOCKS_BASE + 0x70;
 export const CLK_RTC_SELECTED = CLOCKS_BASE + 0x74;
 
 export const PLL_SYS_BASE = 0x40028000;
-export const PLL_USB_BASE = 0x4002c000;
+const PLL_USB_BASE = 0x4002c000;
 // PLL register offsets
-export const PLL_CS = 0x00;
-export const PLL_PWR = 0x04;
-export const PLL_FBDIV_INT = 0x08;
-export const PLL_PRIM = 0x0c;
+const PLL_CS = 0x00;
+const PLL_PWR = 0x04;
+const PLL_FBDIV_INT = 0x08;
+const PLL_PRIM = 0x0c;
 
 export const UART0_BASE = 0x40034000;
 export const UARTIBRD = UART0_BASE + 0x24;

@@ -1,4 +1,5 @@
-// RTC 알람을 RP2040 버스로 확인한다: IRQ_SETUP 레지스터, 알람 일치와 인터럽트(INTR·INTE·INTF·INTS), sleep에서 깨우기, 알람 예약 방어. 공개 API만 쓴다.
+// RTC 알람을 확인한다: IRQ_SETUP 레지스터, 알람 일치와 인터럽트(INTR·INTE·INTF·INTS), sleep에서 깨우기, 알람 예약 방어.
+// 대부분 RP2040 버스와 공개 API로 확인한다. sleep에서 깨우기 묶음은 `core.waiting`·PC·SP·VTOR을 직접 정한다.
 // 레지스터는 데이터시트 §4.8.3(인터럽트), §4.8.5.4(알람 설정), 표 573~585를 따른다.
 // 경계: 시각 읽기·쓰기와 클록은 rtc-time.spec.ts에 둔다.
 import { afterEach, describe, expect, it, vi } from 'vitest';
