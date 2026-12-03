@@ -73,6 +73,10 @@ const SHIFTCTRL_OUT_SHIFTDIR = 1 << 19; // 1 = shift out of output shift registe
 
 // EXECCTRL bits
 const EXECCTRL_STATUS_SEL = 1 << 4;
+const EXECCTRL_OUT_STICKY = 1 << 17;
+const EXECCTRL_INLINE_OUT_EN = 1 << 18;
+const EXECCTRL_OUT_EN_SEL_SHIFT = 19;
+const EXECCTRL_OUT_EN_SEL_MASK = 0x1f;
 const EXECCTRL_SIDE_PINDIR = 1 << 29;
 const EXECCTRL_SIDE_EN = 1 << 30;
 const EXECCTRL_EXEC_STALLED = 1 << 31;
@@ -157,6 +161,12 @@ export class StateMachine {
 
   outPinValues: number = 0;
   outPinDirection: number = 0;
+  /**
+   * OUT_STICKY가 계속 내보내는 가장 최근의 OUT/SET 쓰기(§3.5.6.1 표 391). 레벨과 방향은 따로 기억한다(가정).
+   * `mask`는 쓴 핀이고 `shifted`는 그 핀의 값이다. 없으면 내보낼 쓰기가 없다.
+   */
+  stickyPins: { mask: number; shifted: number } | null = null;
+  stickyDirs: { mask: number; shifted: number } | null = null;
 
   waiting = false;
   waitType = WaitType.None;
@@ -212,6 +222,7 @@ export class StateMachine {
     this.rxFIFO.capacity = FIFO_DEPTH;
     this.outPinValues = 0;
     this.outPinDirection = 0;
+    this.releaseSticky();
     this.waiting = false;
     this.waitType = WaitType.None;
     this.waitIndex = 0;
@@ -382,11 +393,29 @@ export class StateMachine {
     return 0;
   }
 
+  /**
+   * INLINE_OUT_EN이면 OUT 데이터의 OUT_EN_SEL번 비트가 쓰기 enable이다(표 391). 0이면 핀을 쓰지 않는다.
+   * 가정: OUT PINS·OUT PINDIRS에만 적용하고 SET·side-set·MOV PINS에는 적용하지 않는다.
+   * 데이터 비트는 enable과 별개로 핀에 그대로 간다. 비트 수 위의 비트는 0이라 enable도 0이다.
+   * OUT_STICKY와 같이 쓰면 enable 0인 쓰기가 계속 내보내던 쓰기를 거둔다.
+   */
+  private outWriteEnabled(value: number) {
+    if (!(this.execCtrl & EXECCTRL_INLINE_OUT_EN)) {
+      return true;
+    }
+    const select = (this.execCtrl >>> EXECCTRL_OUT_EN_SEL_SHIFT) & EXECCTRL_OUT_EN_SEL_MASK;
+    return !!((value >>> select) & 1);
+  }
+
   writeOutValue(destination: number, value: number, bitCount: number) {
     switch (destination) {
       // PINS
       case 0b000:
-        this.setOutPins(value);
+        if (this.outWriteEnabled(value)) {
+          this.setOutPins(value);
+        } else {
+          this.stickyPins = null;
+        }
         break;
 
       // X (scratch register X)
@@ -405,7 +434,11 @@ export class StateMachine {
 
       // PINDIRS
       case 0b100:
-        this.setOutPinDirs(value);
+        if (this.outWriteEnabled(value)) {
+          this.setOutPinDirs(value);
+        } else {
+          this.stickyDirs = null;
+        }
         break;
 
       // PC
@@ -478,14 +511,40 @@ export class StateMachine {
     return (this.execCtrl >> 7) & 0x1f;
   }
 
+  private get outSticky() {
+    return !!(this.execCtrl & EXECCTRL_OUT_STICKY);
+  }
+
+  /** OUT_STICKY가 내보내던 쓰기를 모두 거둔다. 핀 값은 그대로 남는다. */
+  releaseSticky() {
+    this.stickyPins = null;
+    this.stickyDirs = null;
+  }
+
+  /** OUT/SET이 핀 레벨을 쓴다. OUT_STICKY면 이 쓰기를 기억해 계속 내보낸다. */
+  private drivePins(value: number, firstPin: number, count: number) {
+    this.pio.pinValuesChanged(value, firstPin, count);
+    if (this.outSticky) {
+      this.stickyPins = pinWindow(value, firstPin, count);
+    }
+  }
+
+  /** OUT/SET이 핀 방향을 쓴다. OUT_STICKY면 이 쓰기를 기억해 계속 내보낸다. */
+  private driveDirs(value: number, firstPin: number, count: number) {
+    this.pio.pinDirectionsChanged(value, firstPin, count);
+    if (this.outSticky) {
+      this.stickyDirs = pinWindow(value, firstPin, count);
+    }
+  }
+
   setOutPinDirs(value: number) {
     this.outPinDirection = value;
-    this.pio.pinDirectionsChanged(value, this.outBase, this.outCount);
+    this.driveDirs(value, this.outBase, this.outCount);
   }
 
   setOutPins(value: number) {
     this.outPinValues = value;
-    this.pio.pinValuesChanged(value, this.outBase, this.outCount);
+    this.drivePins(value, this.outBase, this.outCount);
   }
 
   outInstruction(arg: number) {
@@ -830,11 +889,11 @@ export class StateMachine {
   }
 
   setSetPinDirs(value: number) {
-    this.pio.pinDirectionsChanged(value, this.setBase, this.setCount);
+    this.driveDirs(value, this.setBase, this.setCount);
   }
 
   setSetPins(value: number) {
-    this.pio.pinValuesChanged(value, this.setBase, this.setCount);
+    this.drivePins(value, this.setBase, this.setCount);
   }
 
   setSideset(value: number, count: number) {
@@ -936,6 +995,9 @@ export class StateMachine {
       case SM0_EXECCTRL:
         // 비트 6:5는 예약이고 EXEC_STALLED[31]은 RO다(표 391).
         this.execCtrl = ((value & 0x7fffff9f) | (this.execCtrl & 0x80000000)) >>> 0;
+        if (!this.outSticky) {
+          this.releaseSticky();
+        }
         break;
       case SM0_SHIFTCTRL:
         {
@@ -989,7 +1051,8 @@ export class StateMachine {
     this.outputShiftCount = 32;
     this.inputShiftReg = 0;
     this.cancelWait();
-    // TODO any pin write left asserted due to OUT_STICKY.
+    // OUT_STICKY가 내보내던 쓰기를 거둔다. 핀 값은 그대로 남는다(표 390 SM_RESTART).
+    this.releaseSticky();
   }
 
   /**
@@ -1217,8 +1280,8 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     super(rp2040, name);
     // PIO0과 PIO1만 있다. 다른 index는 FUNCSEL이 정해지지 않아 등록에서 RangeError가 난다.
     rp2040.gpioOutputSources.register([FUNCTION_PIO0, FUNCTION_PIO1][index], {
-      outputEnable: () => this.pinDirections,
-      outputValue: () => this.pinValues,
+      outputEnable: () => this.outputDirections,
+      outputValue: () => this.outputValues,
     });
     this.interrupts = new InterruptRegisters((irq, level) => this.rp2040.setInterrupt(irq, level), {
       bits: 0xfff,
@@ -1324,9 +1387,9 @@ export class RPPIO extends BasePeripheral implements Peripheral {
       case INPUT_SYNC_BYPASS:
         return this.inputSyncBypass;
       case DBG_PADOUT:
-        return this.pinValues;
+        return this.outputValues;
       case DBG_PADOE:
-        return this.pinDirections;
+        return this.outputDirections;
       case DBG_CFGINFO:
         return 0x200404;
     }
@@ -1407,6 +1470,31 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     }
   }
 
+  /**
+   * 핀에 나가는 레벨. 마지막 쓰기(`pinValues`) 위에 OUT_STICKY 상태 머신이 계속 내보내는 쓰기를 번호 순서로 얹는다.
+   * 높은 번호가 우선한다(§3.5.6.1). 가정: 다른 상태 머신의 한 번 쓰기가 사이클 하나 동안 보이는 것은 모델링하지 않는다.
+   */
+  get outputValues() {
+    let value = this.pinValues;
+    for (const machine of this.machines) {
+      if (machine.stickyPins) {
+        value = (value & ~machine.stickyPins.mask) | machine.stickyPins.shifted;
+      }
+    }
+    return (value & 0x3fffffff) >>> 0;
+  }
+
+  /** 핀 방향(Hi/Lo-Z). `outputValues`와 같은 규칙으로 OUT_STICKY 쓰기를 얹는다. */
+  get outputDirections() {
+    let value = this.pinDirections;
+    for (const machine of this.machines) {
+      if (machine.stickyDirs) {
+        value = (value & ~machine.stickyDirs.mask) | machine.stickyDirs.shifted;
+      }
+    }
+    return (value & 0x3fffffff) >>> 0;
+  }
+
   pinValuesChanged(value: number, firstPin: number, count: number) {
     const { mask, shifted } = pinWindow(value, firstPin, count);
     this.pinValues = ((this.pinValues & ~mask) | shifted) & 0x3fffffff;
@@ -1425,11 +1513,12 @@ export class RPPIO extends BasePeripheral implements Peripheral {
   }
 
   checkChangedPins() {
-    const changedPins =
-      (this.oldPinDirections ^ this.pinDirections) | (this.oldPinValues ^ this.pinValues);
+    const directions = this.outputDirections;
+    const values = this.outputValues;
+    const changedPins = (this.oldPinDirections ^ directions) | (this.oldPinValues ^ values);
     if (changedPins) {
-      this.oldPinDirections = this.pinDirections;
-      this.oldPinValues = this.pinValues;
+      this.oldPinDirections = directions;
+      this.oldPinValues = values;
 
       this.rp2040.gpioOutputSources.outputChanged(changedPins);
     }

@@ -2037,6 +2037,158 @@ describe('PIO: OUT 비트 수 32', () => {
   });
 });
 
+// 표 391 EXECCTRL: OUT_STICKY(17), INLINE_OUT_EN(18), OUT_EN_SEL(23:19)와 §3.5.6.1 출력 우선순위
+describe('PIO: OUT_STICKY·INLINE_OUT_EN·OUT_EN_SEL', () => {
+  const SM1_EXECCTRL = 0x502000e4;
+  const SM1_INSTR = 0x502000f0;
+  const SM1_PINCTRL = 0x502000f4;
+  const OUT_STICKY = 1 << 17;
+  const INLINE_OUT_EN = 1 << 18;
+  const OUT_EN_SEL_SHIFT = 19;
+  const SM1_RESTART = 1 << 5;
+  // 핀 0~3에 OUT과 SET을 보낸다
+  const PINCTRL = (4 << OUT_COUNT_SHIFT) | (4 << SET_COUNT_SHIFT);
+
+  function createPio() {
+    const rp2040 = new RP2040();
+    rp2040.writeUint32(SM0_PINCTRL, PINCTRL);
+    rp2040.writeUint32(SM1_PINCTRL, PINCTRL);
+    // OUT은 OSR의 낮은 비트부터 보낸다
+    rp2040.writeUint32(SM0_SHIFTCTRL, OUT_SHIFTDIR);
+    rp2040.writeUint32(0x502000e8, OUT_SHIFTDIR);
+    const pads = () => rp2040.readUint32(DBG_PADOUT) & 0xf;
+    const padsEnable = () => rp2040.readUint32(DBG_PADOE) & 0xf;
+    /** SM의 OSR을 value로 채운다 */
+    const loadOsr = (instr: number, value: number) => {
+      rp2040.writeUint32(instr, pioSET(PIO_DEST_X, value));
+      rp2040.writeUint32(instr, pioMOV(PIO_MOV_DEST_OSR, PIO_OP_NONE, PIO_SRC_X));
+    };
+    return { rp2040, pads, padsEnable, loadOsr };
+  }
+
+  describe('OUT_STICKY', () => {
+    it('켠 상태 머신의 마지막 SET은 낮은 번호 상태 머신의 이후 쓰기에 가려지지 않는다', () => {
+      const { rp2040, pads } = createPio();
+      rp2040.writeUint32(SM1_EXECCTRL, (0x1f << 12) | OUT_STICKY);
+      rp2040.writeUint32(SM1_INSTR, pioSET(PIO_DEST_PINS, 0b1111));
+      rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0));
+      expect(pads()).toBe(0b1111);
+    });
+
+    it('OUT_STICKY가 꺼진 상태 머신은 마지막에 쓴 상태 머신의 값이 남는다', () => {
+      const { rp2040, pads } = createPio();
+      rp2040.writeUint32(SM1_INSTR, pioSET(PIO_DEST_PINS, 0b1111));
+      rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0));
+      expect(pads()).toBe(0);
+    });
+
+    it('핀 방향 쓰기도 계속 내보낸다', () => {
+      const { rp2040, padsEnable } = createPio();
+      rp2040.writeUint32(SM1_EXECCTRL, (0x1f << 12) | OUT_STICKY);
+      rp2040.writeUint32(SM1_INSTR, pioSET(PIO_DEST_PINDIRS, 0b1111));
+      rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINDIRS, 0));
+      expect(padsEnable()).toBe(0b1111);
+    });
+
+    it('OUT PINS의 마지막 쓰기도 계속 내보내고 새로 쓰면 값이 바뀐다', () => {
+      const { rp2040, pads, loadOsr } = createPio();
+      rp2040.writeUint32(SM1_EXECCTRL, (0x1f << 12) | OUT_STICKY);
+      loadOsr(SM1_INSTR, 0b1010);
+      rp2040.writeUint32(SM1_INSTR, pioOUT(PIO_DEST_PINS, 4));
+      rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0));
+      expect(pads()).toBe(0b1010);
+      rp2040.writeUint32(SM1_INSTR, pioSET(PIO_DEST_PINS, 0b0001));
+      expect(pads()).toBe(0b0001);
+    });
+
+    it('OUT_STICKY를 끄면 더 이상 내보내지 않는다', () => {
+      const { rp2040, pads } = createPio();
+      rp2040.writeUint32(SM1_EXECCTRL, (0x1f << 12) | OUT_STICKY);
+      rp2040.writeUint32(SM1_INSTR, pioSET(PIO_DEST_PINS, 0b1111));
+      rp2040.writeUint32(SM1_EXECCTRL, 0x1f << 12);
+      rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0));
+      expect(pads()).toBe(0);
+    });
+
+    it('SM_RESTART는 내보내던 쓰기를 거두고 핀 값은 그대로 둔다', () => {
+      const { rp2040, pads } = createPio();
+      rp2040.writeUint32(SM1_EXECCTRL, (0x1f << 12) | OUT_STICKY);
+      rp2040.writeUint32(SM1_INSTR, pioSET(PIO_DEST_PINS, 0b1111));
+      rp2040.writeUint32(CTRL, SM1_RESTART);
+      expect(pads()).toBe(0b1111);
+      rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0));
+      expect(pads()).toBe(0);
+    });
+  });
+
+  describe('INLINE_OUT_EN', () => {
+    const inline = (bit: number) => (0x1f << 12) | INLINE_OUT_EN | (bit << OUT_EN_SEL_SHIFT);
+
+    it('OUT 데이터의 OUT_EN_SEL 비트가 0이면 OUT PINS는 핀을 쓰지 않고 OSR만 민다', () => {
+      const { rp2040, pads, loadOsr } = createPio();
+      rp2040.writeUint32(SM0_EXECCTRL, inline(3));
+      loadOsr(SM0_INSTR, 0b0111);
+      rp2040.writeUint32(SM0_INSTR, pioOUT(PIO_DEST_PINS, 4));
+      expect(pads()).toBe(0);
+      expect(rp2040.pio[0].machines[0].outputShiftCount).toBe(4);
+    });
+
+    it('OUT_EN_SEL 비트가 1이면 OUT PINS가 핀을 쓴다', () => {
+      const { rp2040, pads, loadOsr } = createPio();
+      rp2040.writeUint32(SM0_EXECCTRL, inline(3));
+      loadOsr(SM0_INSTR, 0b1011);
+      rp2040.writeUint32(SM0_INSTR, pioOUT(PIO_DEST_PINS, 4));
+      expect(pads()).toBe(0b1011);
+    });
+
+    it('OUT PINDIRS도 같은 enable을 따른다', () => {
+      const { rp2040, padsEnable, loadOsr } = createPio();
+      rp2040.writeUint32(SM0_EXECCTRL, inline(3));
+      loadOsr(SM0_INSTR, 0b0111);
+      rp2040.writeUint32(SM0_INSTR, pioOUT(PIO_DEST_PINDIRS, 4));
+      expect(padsEnable()).toBe(0);
+      loadOsr(SM0_INSTR, 0b1111);
+      rp2040.writeUint32(SM0_INSTR, pioOUT(PIO_DEST_PINDIRS, 4));
+      expect(padsEnable()).toBe(0b1111);
+    });
+
+    it('비트 수보다 위의 비트를 고르면 enable은 0이다', () => {
+      const { rp2040, pads, loadOsr } = createPio();
+      rp2040.writeUint32(SM0_EXECCTRL, inline(4));
+      loadOsr(SM0_INSTR, 0b1111);
+      rp2040.writeUint32(SM0_INSTR, pioOUT(PIO_DEST_PINS, 4));
+      expect(pads()).toBe(0);
+    });
+
+    it('INLINE_OUT_EN이 꺼져 있으면 OUT_EN_SEL을 무시한다', () => {
+      const { rp2040, pads, loadOsr } = createPio();
+      rp2040.writeUint32(SM0_EXECCTRL, (0x1f << 12) | (3 << OUT_EN_SEL_SHIFT));
+      loadOsr(SM0_INSTR, 0b0111);
+      rp2040.writeUint32(SM0_INSTR, pioOUT(PIO_DEST_PINS, 4));
+      expect(pads()).toBe(0b0111);
+    });
+
+    it('SET은 enable과 무관하게 핀을 쓴다', () => {
+      const { rp2040, pads } = createPio();
+      rp2040.writeUint32(SM0_EXECCTRL, inline(3));
+      rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0b0101));
+      expect(pads()).toBe(0b0101);
+    });
+
+    it('OUT_STICKY와 같이 쓰면 enable 0인 OUT이 내보내던 쓰기를 거둬 낮은 번호 상태 머신의 값이 보인다', () => {
+      const { rp2040, pads, loadOsr } = createPio();
+      rp2040.writeUint32(SM1_EXECCTRL, inline(3) | OUT_STICKY);
+      loadOsr(SM1_INSTR, 0b1111);
+      rp2040.writeUint32(SM1_INSTR, pioOUT(PIO_DEST_PINS, 4));
+      rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0b0010));
+      expect(pads()).toBe(0b1111);
+      loadOsr(SM1_INSTR, 0b0000);
+      rp2040.writeUint32(SM1_INSTR, pioOUT(PIO_DEST_PINS, 4));
+      expect(pads()).toBe(0b0010);
+    });
+  });
+});
+
 describe('PIO: 인터럽트 레지스터와 IRQ 라인', () => {
   const PIO0_BASE = 0x50200000;
   const PIO_INTR = PIO0_BASE + 0x128;
