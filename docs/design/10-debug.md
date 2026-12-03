@@ -81,7 +81,7 @@ SIO와 PPB는 코어마다 달라서 `rp2040.currentCore`를 접근하는 동안
 - `writeRegister()`는 값의 바이트 수가 레지스터 폭(비트 폭을 올림한 바이트)과 다르거나 번호가 없으면 false를 돌려준다. 서버는 이때 `E00`으로 답한다.
 - `readRegister()`는 번호가 없으면 undefined를 돌려준다. 서버는 이때 `E00`으로 답한다. 빈 응답은 미지원 패킷이라는 뜻이라 GDB가 그 세션에서 `p`를 다시 쓰지 않는다.
 - BASEPRI·faultmask 경고는 module이 직접 남기지 않고 서버가 넘기는 `warn` 함수로 남긴다.
-- `p` 응답의 바이트 수와 `P`가 받는 바이트 수는 target XML 비트 폭을 올림한 값이다. 번호 0x10 이하는 4바이트, 0x13~0x16(primask 1비트, basepri 8비트, faultmask 1비트, control 2비트)은 1바이트다.
+- `p` 응답의 바이트 수와 `P`가 받는 바이트 수는 target XML 비트 폭을 올림한 값이다. 번호 0x12 이하는 4바이트, 0x13~0x16(primask 1비트, basepri 8비트, faultmask 1비트, control 2비트)은 1바이트다.
 - `g`는 번호 0x10까지만 4바이트 워드로 잇는다.
 - 1바이트 응답은 값의 낮은 바이트다.
 
