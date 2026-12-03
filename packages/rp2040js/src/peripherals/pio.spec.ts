@@ -2293,8 +2293,6 @@ describe('PIO: OUT_STICKY·INLINE_OUT_EN·OUT_EN_SEL', () => {
 
 // §3.5.6.1: 같은 사이클에 여러 상태 머신이 같은 핀을 쓰면 번호가 높은 쪽이 이긴다. 쓰지 않은 사이클에는 값이 그대로다.
 describe('PIO: 같은 핀을 쓰는 상태 머신 우선순위 (§3.5.6.1)', () => {
-  const SM1_PINCTRL = 0x502000f4;
-
   function createPio(programs: number[][]) {
     const rp2040 = new RP2040(new MockClock());
     const pio = rp2040.pio[0];
