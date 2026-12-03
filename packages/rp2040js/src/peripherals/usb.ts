@@ -1,16 +1,12 @@
 import { IAlarm } from '../clock/clock.js';
 import { IRQ } from '../irq.js';
 import { RP2040 } from '../rp2040.js';
-import {
-  parseSetupPacket,
-  StandardRequest,
-  USBDevice,
-  USBTransferResult,
-} from '../usb/usb-device.js';
+import { USBDevice } from '../usb/usb-device.js';
 import { InterruptRegisters } from './interrupt-registers.js';
 import { BasePeripheral } from './peripheral.js';
 import { RegisterTable } from './register-table.js';
 import { UsbDeviceEndpoint, UsbEndpointDpram, UsbEndpointHost } from './usb-device-endpoint.js';
+import { UsbHostEngine, UsbHostEvent } from './usb-host-engine.js';
 
 const ENDPOINT_COUNT = 16;
 const USB_HOST_INTERRUPT_ENDPOINTS = 15;
@@ -18,31 +14,6 @@ const USB_HOST_INTERRUPT_ENDPOINTS = 15;
 // USB DPSRAM Registers - Device mode
 const EP0_IN_BUFFER_CONTROL = 0x80;
 const EP15_OUT_BUFFER_CONTROL = 0xfc;
-
-// USB DPRAM Registers - Host mode
-// Host DPRAM layout (from pico-sdk hardware/structs/usb.h):
-// 0x00-0x07: setup_packet (8 bytes)
-// 0x08-0x7f: int_ep_ctrl[15] (15 × 8 bytes, ctrl + spare per entry)
-// 0x80: epx_buf_ctrl (4 bytes)
-// 0x84: _spare0 (4 bytes)
-// 0x88-0xff: int_ep_buffer_ctrl[15] (15 × 8 bytes, ctrl + spare per entry)
-// 0x100: epx_ctrl (4 bytes)
-// 0x104-0x17f: _spare1 (124 bytes)
-// 0x180+: epx_data buffer (up to end of DPRAM)
-const HOST_SETUP_PACKET = 0x00;
-const HOST_INT_EP_CTRL_BASE = 0x08; // int_ep_ctrl[0] at 0x08, stride 8
-const HOST_INT_EP_BUF_CTRL_BASE = 0x88; // int_ep_buffer_ctrl[0] at 0x88, stride 8
-const HOST_EPX_BUF_CTRL = 0x80;
-const HOST_EPX_DATA = 0x180;
-
-// Endpoint Control bits
-const EP_CTRL_HOST_INTERRUPT_INTERVAL_LSB = 16;
-
-// Buffer Control bits
-const USB_BUF_CTRL_AVAILABLE = 1 << 10;
-const USB_BUF_CTRL_FULL = 1 << 15;
-const USB_BUF_CTRL_LEN_MASK = 0x3ff;
-const USB_BUF_CTRL_DATA1_PID = 1 << 13;
 
 // USB Peripheral Registers
 const ADDR_ENDP = 0x0;
@@ -86,9 +57,6 @@ const INT_EP_ADDR_WRITE_MASK = 0x060f007f;
 const SIE_CTRL_RESET_BUS = 1 << 13;
 const SIE_CTRL_STOP_TRANS = 1 << 4;
 const SIE_CTRL_SOF_EN = 1 << 9;
-const SIE_CTRL_RECEIVE_DATA = 1 << 3;
-const SIE_CTRL_SEND_DATA = 1 << 2;
-const SIE_CTRL_SEND_SETUP = 1 << 1;
 const SIE_CTRL_START_TRANS = 1 << 0;
 // 표 424(390~391쪽)에서 SC(쓰면 켜지고 스스로 지워짐)가 아닌 RW 비트: 31:24, 18:15, 11:8, 6, 3:1.
 // 나머지는 예약이거나 SC라 저장하지 않는다. START_TRANS는 트랜잭션이 끝날 때까지만 따로 남긴다.
@@ -219,7 +187,6 @@ export class RPUSBController extends BasePeripheral {
 
   // Host mode registers
   private sieCtrl = 0;
-  private sofFrameNumber = 0;
   private devAddrCtrl = 0; // Device address and endpoint for non-interrupt transfers
   // oxlint-disable-next-line unicorn/no-new-array -- 고정 길이 배열을 만든 뒤 0으로 채운다.
   private intEpAddrCtrl: number[] = new Array(USB_HOST_INTERRUPT_ENDPOINTS).fill(0);
@@ -252,11 +219,7 @@ export class RPUSBController extends BasePeripheral {
 
   // Host mode state
   private hostMode = false;
-  private sofEnabled = false;
-  private connectedDevice: USBDevice | null = null;
-  private pendingSetupResponse: Uint8Array | null = null;
-  private controlDataPid = 1; // DATA0/DATA1 toggle for control transfers
-  private expectingStatusPhase = false; // True when expecting IN status for control OUT
+  private readonly host: UsbHostEngine;
 
   // 장치 모드 엔드포인트. 인덱스는 번호 * 2 + (OUT이면 1)이다.
   private readonly deviceEndpoints: UsbDeviceEndpoint[] = [];
@@ -265,8 +228,6 @@ export class RPUSBController extends BasePeripheral {
   private readonly endpointReadAlarms: USBEndpointAlarm[];
   private readonly endpointWriteAlarms: USBEndpointAlarm[];
   private readonly resetAlarm: IAlarm;
-  private readonly sofAlarm: IAlarm;
-  private readonly hostTransactionAlarm: IAlarm;
 
   // Device mode callbacks
   onUSBEnabled?: () => void;
@@ -302,15 +263,13 @@ export class RPUSBController extends BasePeripheral {
       endpoint.reset();
     }
     this.resetAlarm.cancel();
-    this.sofAlarm.cancel();
-    this.hostTransactionAlarm.cancel();
+    this.host.reset();
     this.addrEndp = 0;
     this.mainCtrl = 0;
     this.sieStatus = 0;
     this.buffStatus = 0;
     this.buffCpuShouldHandle = 0;
     this.sieCtrl = 0;
-    this.sofFrameNumber = 0;
     this.devAddrCtrl = 0;
     this.intEpAddrCtrl.fill(0);
     this.intEpCtrl = 0;
@@ -322,10 +281,6 @@ export class RPUSBController extends BasePeripheral {
     this.epStallArm = 0;
     this.epStatusStallNak = 0;
     this.hostMode = false;
-    this.sofEnabled = false;
-    this.pendingSetupResponse = null;
-    this.controlDataPid = 1;
-    this.expectingStatusPhase = false;
     this.interrupts.reset();
   }
 
@@ -386,12 +341,17 @@ export class RPUSBController extends BasePeripheral {
       this.sieStatusUpdated();
     });
 
-    // Host mode alarms
-    this.sofAlarm = clock.createAlarm(() => {
-      this.generateSOF();
-    });
-    this.hostTransactionAlarm = clock.createAlarm(() => {
-      this.completeHostTransaction();
+    this.host = new UsbHostEngine(clock, {
+      dpram,
+      registers: {
+        addressControl: () => this.devAddrCtrl,
+        sieControl: () => this.sieCtrl,
+        interruptEndpointControl: () => this.intEpCtrl,
+        interruptEndpointAddress: (index) => this.intEpAddrCtrl[index],
+      },
+      emit: (event) => this.handleHostEvent(event),
+      transactionDelayMicroseconds: () => this.hostTransactionDelayMicroseconds,
+      debug: (message) => this.debug(message),
     });
   }
 
@@ -414,7 +374,7 @@ export class RPUSBController extends BasePeripheral {
       case SOF_WR:
         return 0; // Write-only
       case SOF_RD:
-        return this.sofFrameNumber & 0x7ff;
+        return this.host.sofFrame & 0x7ff;
       case SIE_CTRL:
         return this.sieCtrl >>> 0;
       case SIE_STATUS:
@@ -472,7 +432,7 @@ export class RPUSBController extends BasePeripheral {
           if (this.hostMode) {
             this.debug('USB Host mode enabled');
             // In host mode, check if a device is already connected
-            if (this.connectedDevice) {
+            if (this.host.device) {
               this.onDeviceConnected();
             }
           } else {
@@ -481,7 +441,7 @@ export class RPUSBController extends BasePeripheral {
         }
         break;
       case SOF_WR:
-        this.sofFrameNumber = value & 0x7ff;
+        this.host.sofFrame = value & 0x7ff;
         break;
       case SIE_CTRL:
         this.handleSieCtrlWrite(value);
@@ -609,7 +569,7 @@ export class RPUSBController extends BasePeripheral {
    * Connect a simulated USB device to the host controller.
    */
   connectDevice(device: USBDevice): void {
-    this.connectedDevice = device;
+    this.host.device = device;
     if (this.hostMode && this.mainCtrl & CONTROLLER_EN) {
       this.onDeviceConnected();
     }
@@ -619,13 +579,49 @@ export class RPUSBController extends BasePeripheral {
    * Disconnect the simulated USB device from the host controller.
    */
   disconnectDevice(): void {
-    if (this.connectedDevice && this.hostMode) {
-      this.connectedDevice = null;
+    if (this.host.device && this.hostMode) {
+      this.host.device = null;
       // Clear speed bits to indicate disconnection
       this.sieStatus &= ~(0x3 << 8); // Clear speed bits
       this.interrupts.set(INTR_HOST_CONN_DIS);
     }
-    this.connectedDevice = null;
+    this.host.device = null;
+  }
+
+  /** 호스트 엔진이 알린 일을 SIE_STATUS·BUFF_STATUS·SIE_CTRL·INTR에 반영한다. */
+  private handleHostEvent(event: UsbHostEvent): void {
+    switch (event) {
+      case 'ack':
+        this.sieStatus |= SIE_ACK_REC;
+        break;
+      case 'nak':
+        this.sieStatus |= SIE_NAK_REC;
+        break;
+      case 'stall':
+        this.sieStatus |= SIE_STALL_REC;
+        break;
+      case 'timeout':
+        this.sieStatus |= SIE_RX_TIMEOUT;
+        this.sieStatusUpdated();
+        break;
+      case 'started':
+        this.sieCtrl |= SIE_CTRL_START_TRANS;
+        break;
+      case 'stopped':
+        this.sieCtrl &= ~SIE_CTRL_START_TRANS;
+        break;
+      case 'completed':
+        this.sieCtrl &= ~SIE_CTRL_START_TRANS;
+        this.sieStatus |= SIE_TRANS_COMPLETE;
+        this.sieStatusUpdated();
+        break;
+      case 'sof':
+        this.interrupts.set(INTR_HOST_SOF);
+        break;
+      default:
+        this.buffStatus |= event.bit;
+        this.buffStatusUpdated();
+    }
   }
 
   private onDeviceConnected(): void {
@@ -648,336 +644,16 @@ export class RPUSBController extends BasePeripheral {
     const running = this.sieCtrl & SIE_CTRL_START_TRANS;
     this.sieCtrl = (value & SIE_CTRL_RW_MASK) | running;
 
-    // Handle SOF enable/disable
-    if (value & SIE_CTRL_SOF_EN && !this.sofEnabled) {
-      this.sofEnabled = true;
-      this.scheduleSofPacket();
-      this.debug('SOF generation enabled');
-    } else if (!(value & SIE_CTRL_SOF_EN) && this.sofEnabled) {
-      this.sofEnabled = false;
-      this.debug('SOF generation disabled');
-    }
+    this.host.setSofEnabled(!!(value & SIE_CTRL_SOF_EN));
 
-    // Handle bus reset
     if (value & SIE_CTRL_RESET_BUS) {
-      this.debug('USB bus reset initiated');
-      if (this.connectedDevice) {
-        this.connectedDevice.onReset();
-      }
-      this.controlDataPid = 1; // Reset data toggle
+      this.host.busReset();
     }
 
     if (value & SIE_CTRL_STOP_TRANS) {
-      this.stopHostTransaction();
-    } else if (value & SIE_CTRL_START_TRANS && !running) {
-      this.startHostTransaction();
+      this.host.stop();
+    } else if (value & SIE_CTRL_START_TRANS && !running && this.hostMode) {
+      this.host.start();
     }
-  }
-
-  /**
-   * 진행 중인 트랜잭션을 멈춘다. 트랜잭션의 DPRAM 반영과 BUFF_STATUS는 시작할 때 이미 끝났다.
-   * 여기서는 완료 알람을 취소해 TRANS_COMPLETE를 올리지 않고 START_TRANS를 지운다.
-   */
-  private stopHostTransaction(): void {
-    this.hostTransactionAlarm.cancel();
-    this.sieCtrl &= ~SIE_CTRL_START_TRANS;
-    this.debug('Host transaction stopped');
-  }
-
-  private scheduleSofPacket(): void {
-    if (this.sofEnabled) {
-      // SOF every 1ms = 1,000,000 ns
-      this.sofAlarm.schedule(1_000_000);
-    }
-  }
-
-  private generateSOF(): void {
-    this.sofFrameNumber = (this.sofFrameNumber + 1) & 0x7ff;
-    this.interrupts.set(INTR_HOST_SOF);
-
-    // Poll interrupt endpoints
-    this.pollInterruptEndpoints();
-
-    // Schedule next SOF
-    this.scheduleSofPacket();
-  }
-
-  private pollInterruptEndpoints(): void {
-    // Debug: log if any interrupt endpoints are enabled
-    if (this.intEpCtrl && this.sofFrameNumber % 100 === 0) {
-      this.debug(
-        `INT_EP poll: intEpCtrl=0x${this.intEpCtrl.toString(16)} sofFrame=${this.sofFrameNumber}`,
-      );
-    }
-    // Check each enabled interrupt endpoint
-    for (let i = 0; i < USB_HOST_INTERRUPT_ENDPOINTS; i++) {
-      const epCtrlBit = 1 << (i + 1);
-      if (!(this.intEpCtrl & epCtrlBit)) continue;
-
-      const addrEndp = this.intEpAddrCtrl[i];
-      const devAddr = addrEndp & 0x7f;
-      const epNum = (addrEndp >> 16) & 0xf;
-      const isOut = !!(addrEndp & (1 << 25)); // INTEP_DIR bit
-
-      // Debug: log endpoint config
-      if (this.sofFrameNumber % 500 === 0) {
-        this.debug(
-          `INT_EP[${i}]: addrEndp=0x${addrEndp.toString(
-            16,
-          )} devAddr=${devAddr} epNum=${epNum} connectedAddr=${this.connectedDevice?.address}`,
-        );
-      }
-
-      if (!this.connectedDevice || this.connectedDevice.address !== devAddr) continue;
-
-      // Get the endpoint control register for interval checking
-      const epCtrlOffset = HOST_INT_EP_CTRL_BASE + i * 8;
-      const epCtrl = this.rp2040.usbDPRAMView.getUint32(epCtrlOffset, true);
-      const interval = ((epCtrl >> EP_CTRL_HOST_INTERRUPT_INTERVAL_LSB) & 0x1ff) + 1;
-
-      // Check if it's time to poll (simplified: poll every SOF for now)
-      if (this.sofFrameNumber % interval !== 0) continue;
-
-      // Get buffer control
-      const bufCtrlOffset = HOST_INT_EP_BUF_CTRL_BASE + i * 8;
-      const bufCtrl = this.rp2040.usbDPRAMView.getUint32(bufCtrlOffset, true);
-
-      // Debug: log buffer status
-      if (this.sofFrameNumber % 500 === 0) {
-        this.debug(
-          `INT_EP[${i}]: bufCtrl=0x${bufCtrl.toString(16)} available=${!!(
-            bufCtrl & USB_BUF_CTRL_AVAILABLE
-          )}`,
-        );
-      }
-
-      // Only poll if buffer is available
-      if (!(bufCtrl & USB_BUF_CTRL_AVAILABLE)) continue;
-
-      // For IN endpoints, request data from device
-      if (!isOut) {
-        const epAddr = 0x80 | epNum; // IN endpoint
-        const result = this.connectedDevice.handleDataIn(epAddr);
-
-        if (result.status === 'ack' && result.data) {
-          // Write data to the interrupt endpoint buffer
-          const bufferOffset = epCtrl & 0xffc0;
-          this.rp2040.usbDPRAM.set(result.data, bufferOffset);
-
-          // Update buffer control
-          let newBufCtrl = bufCtrl & ~USB_BUF_CTRL_AVAILABLE;
-          newBufCtrl |= USB_BUF_CTRL_FULL;
-          newBufCtrl =
-            (newBufCtrl & ~USB_BUF_CTRL_LEN_MASK) | (result.data.length & USB_BUF_CTRL_LEN_MASK);
-          this.rp2040.usbDPRAMView.setUint32(bufCtrlOffset, newBufCtrl, true);
-
-          // Set buffer status for this interrupt endpoint
-          // Interrupt EPs use bits 2+ in buff_status (bit 0 is epx IN, bit 1 is epx OUT)
-          this.buffStatus |= 1 << ((i + 1) * 2);
-          this.buffStatusUpdated();
-        }
-      }
-    }
-  }
-
-  private startHostTransaction(): void {
-    if (!this.hostMode) return;
-
-    const devAddr = this.devAddrCtrl & 0x7f;
-    const epNum = (this.devAddrCtrl >> 16) & 0xf;
-
-    this.debug(
-      `Host transaction: dev=${devAddr} ep=${epNum} sieCtrl=0x${this.sieCtrl.toString(16)}`,
-    );
-
-    if (!this.connectedDevice) {
-      // No device connected - timeout
-      this.sieStatus |= SIE_RX_TIMEOUT;
-      this.sieStatusUpdated();
-      return;
-    }
-
-    // 전송 종류 비트가 없으면 보낼 패킷이 없다. START_TRANS를 남기지 않는다(가정).
-    if (!(this.sieCtrl & (SIE_CTRL_SEND_SETUP | SIE_CTRL_RECEIVE_DATA | SIE_CTRL_SEND_DATA))) {
-      return;
-    }
-
-    // 각 처리기가 완료 알람을 예약한다. 알람이 끝날 때 START_TRANS를 지운다.
-    this.sieCtrl |= SIE_CTRL_START_TRANS;
-
-    // Determine transaction type
-    if (this.sieCtrl & SIE_CTRL_SEND_SETUP) {
-      this.handleSetupTransaction(devAddr);
-    } else if (this.sieCtrl & SIE_CTRL_RECEIVE_DATA) {
-      this.handleInTransaction(devAddr, epNum);
-    } else if (this.sieCtrl & SIE_CTRL_SEND_DATA) {
-      this.handleOutTransaction(devAddr, epNum);
-    }
-  }
-
-  private handleSetupTransaction(_devAddr: number): void {
-    // Read setup packet from DPRAM
-    const setupPacket = this.rp2040.usbDPRAM.slice(HOST_SETUP_PACKET, HOST_SETUP_PACKET + 8);
-    const setup = parseSetupPacket(setupPacket);
-
-    this.debug(
-      `SETUP: bmRequestType=0x${setup.bmRequestType.toString(16)} bRequest=${
-        setup.bRequest
-      } wValue=0x${setup.wValue.toString(16)} wIndex=${setup.wIndex} wLength=${setup.wLength}`,
-    );
-
-    // Forward to device
-    const result = this.connectedDevice!.handleSetupPacket(setupPacket);
-
-    // Handle SET_ADDRESS specially
-    if (setup.bRequest === StandardRequest.SetAddress && setup.type === 0) {
-      const newAddr = setup.wValue & 0x7f;
-      this.connectedDevice!.address = newAddr;
-      this.connectedDevice!.onAddressAssigned?.(newAddr);
-      this.debug(`Device address set to ${newAddr}`);
-    }
-
-    // Store response data for subsequent IN transaction
-    if (setup.direction === 'in' && result.data) {
-      this.pendingSetupResponse = result.data;
-      this.expectingStatusPhase = false;
-    } else {
-      this.pendingSetupResponse = null;
-      // Control OUT transfer - next IN will be status phase (zero-length ACK)
-      this.expectingStatusPhase = true;
-    }
-
-    // Reset data toggle for data phase
-    this.controlDataPid = 1;
-
-    // SETUP always gets ACK (or STALL if error, but we handle that later)
-    this.sieStatus |= SIE_ACK_REC;
-
-    // Schedule transaction completion
-    this.hostTransactionAlarm.schedule(this.hostTransactionDelayMicroseconds * 1000);
-  }
-
-  private handleInTransaction(devAddr: number, epNum: number): void {
-    const epAddr = 0x80 | epNum;
-    let result: USBTransferResult;
-
-    if (epNum === 0 && this.expectingStatusPhase) {
-      // Control OUT status phase - return zero-length ACK
-      result = { status: 'ack', data: new Uint8Array(0) };
-      this.expectingStatusPhase = false;
-      this.debug('Control OUT status phase (ZLP)');
-    } else if (epNum === 0 && this.pendingSetupResponse) {
-      // Control IN - return pending setup response
-      const pending = this.pendingSetupResponse;
-
-      // Get requested length from buffer control
-      const bufCtrl = this.rp2040.usbDPRAMView.getUint32(HOST_EPX_BUF_CTRL, true);
-      const maxLen = bufCtrl & USB_BUF_CTRL_LEN_MASK;
-
-      // 요청 길이를 넘는 응답은 잘라 보내고 나머지를 다음 IN에 남긴다.
-      // 다 보냈으면 대기 응답을 비워 다음 IN이 장치의 IN 처리기로 가게 한다.
-      if (pending.length > maxLen) {
-        result = { status: 'ack', data: pending.slice(0, maxLen) };
-        this.pendingSetupResponse = pending.slice(maxLen);
-      } else {
-        result = { status: 'ack', data: pending };
-        this.pendingSetupResponse = null;
-      }
-    } else {
-      result = this.connectedDevice!.handleDataIn(epAddr);
-    }
-
-    if (result.status === 'ack' && result.data) {
-      // Write data to EPX data buffer
-      this.rp2040.usbDPRAM.set(result.data, HOST_EPX_DATA);
-
-      // Update buffer control with actual length and FULL flag
-      let bufCtrl = this.rp2040.usbDPRAMView.getUint32(HOST_EPX_BUF_CTRL, true);
-      bufCtrl &= ~USB_BUF_CTRL_LEN_MASK;
-      bufCtrl |= result.data.length & USB_BUF_CTRL_LEN_MASK;
-      bufCtrl |= USB_BUF_CTRL_FULL;
-      bufCtrl &= ~USB_BUF_CTRL_AVAILABLE;
-
-      // Set DATA1 PID for control transfers
-      if (this.controlDataPid) {
-        bufCtrl |= USB_BUF_CTRL_DATA1_PID;
-      } else {
-        bufCtrl &= ~USB_BUF_CTRL_DATA1_PID;
-      }
-      this.controlDataPid ^= 1;
-
-      this.rp2040.usbDPRAMView.setUint32(HOST_EPX_BUF_CTRL, bufCtrl, true);
-
-      // Set buffer status
-      this.buffStatus |= 1; // Bit 0 for EPX
-      this.buffStatusUpdated();
-
-      this.sieStatus |= SIE_ACK_REC;
-    } else {
-      this.recordNakOrStall(result);
-    }
-
-    this.hostTransactionAlarm.schedule(this.hostTransactionDelayMicroseconds * 1000);
-  }
-
-  private handleOutTransaction(devAddr: number, epNum: number): void {
-    const epAddr = epNum; // OUT endpoint
-
-    // Read data from EPX data buffer
-    const bufCtrl = this.rp2040.usbDPRAMView.getUint32(HOST_EPX_BUF_CTRL, true);
-    const dataLen = bufCtrl & USB_BUF_CTRL_LEN_MASK;
-    const data = this.rp2040.usbDPRAM.slice(HOST_EPX_DATA, HOST_EPX_DATA + dataLen);
-
-    let result: USBTransferResult;
-    if (epNum === 0 && dataLen === 0) {
-      // Zero-length status phase for control transfer
-      result = { status: 'ack' };
-    } else {
-      result = this.connectedDevice!.handleDataOut(epAddr, data);
-    }
-
-    // Update buffer control
-    let newBufCtrl = bufCtrl;
-    newBufCtrl &= ~USB_BUF_CTRL_AVAILABLE;
-
-    // Toggle DATA PID
-    if (this.controlDataPid) {
-      newBufCtrl |= USB_BUF_CTRL_DATA1_PID;
-    } else {
-      newBufCtrl &= ~USB_BUF_CTRL_DATA1_PID;
-    }
-    this.controlDataPid ^= 1;
-
-    this.rp2040.usbDPRAMView.setUint32(HOST_EPX_BUF_CTRL, newBufCtrl, true);
-
-    if (result.status === 'ack') {
-      this.sieStatus |= SIE_ACK_REC;
-      this.buffStatus |= 1; // Bit 0 for EPX
-      this.buffStatusUpdated();
-    } else {
-      this.recordNakOrStall(result);
-    }
-
-    this.hostTransactionAlarm.schedule(this.hostTransactionDelayMicroseconds * 1000);
-  }
-
-  // 장치의 NAK·STALL 응답을 SIE_STATUS에 남긴다. ACK는 호출하는 쪽이 전송 방향에 맞게 처리한다.
-  private recordNakOrStall(result: USBTransferResult): void {
-    if (result.status === 'nak') {
-      this.sieStatus |= SIE_NAK_REC;
-    } else if (result.status === 'stall') {
-      this.sieStatus |= SIE_STALL_REC;
-    }
-  }
-
-  private completeHostTransaction(): void {
-    // Clear START_TRANS bit
-    this.sieCtrl &= ~SIE_CTRL_START_TRANS;
-
-    // Set transaction complete
-    this.sieStatus |= SIE_TRANS_COMPLETE;
-    this.sieStatusUpdated();
-
-    this.debug('Host transaction complete');
   }
 }
