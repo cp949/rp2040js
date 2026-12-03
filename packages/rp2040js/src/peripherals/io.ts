@@ -125,7 +125,7 @@ export class RPIO extends BasePeripheral implements Peripheral {
       result <<= 4;
       result |= nibble(pin);
     }
-    // 핀 7의 니블이 bit 31까지 올라와 부호 있는 정수가 되므로 부호 없는 값으로 돌려준다
+    // 레지스터의 여덟 번째 핀 니블이 비트 31까지 올라와 부호 있는 정수가 되므로 부호 없는 값으로 돌려준다
     return result >>> 0;
   }
 
