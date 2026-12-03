@@ -78,6 +78,9 @@ export class DMASniffer {
     if (offset === SNIFF_CTRL) {
       return this.ctrl;
     }
+    if (offset !== SNIFF_DATA) {
+      return 0;
+    }
     // OUT_REV·OUT_INV는 읽는 값만 바꾼다. 내부 누산값은 그대로 둔다(표 147).
     let value = this.data;
     if (this.ctrl & SNIFF_CTRL_OUT_REV) {
@@ -93,7 +96,7 @@ export class DMASniffer {
   write(offset: number, value: number) {
     if (offset === SNIFF_CTRL) {
       this.ctrl = value & SNIFF_CTRL_MASK;
-    } else {
+    } else if (offset === SNIFF_DATA) {
       this.data = value >>> 0;
     }
   }

@@ -1,5 +1,6 @@
 // DMA sniffer(SNIFF_CTRL·SNIFF_DATA)의 CRC·SUM·EVEN 계산과 출력 변환을 RP2040 버스로 확인한다.
 // 근거: 데이터시트 §2.5.5.2, 표 147·148.
+// 칩 없이 모듈만 확인하는 시험은 src/dma-sniffer.spec.ts에 있다.
 // 경계: 채널 전송과 인터럽트는 dma.spec.ts, 전송 시퀀스는 dma-transfer-sequence.spec.ts에 둔다.
 import { describe, expect, it } from 'vitest';
 import {
