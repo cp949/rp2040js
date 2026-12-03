@@ -154,8 +154,6 @@ export class StateMachine {
     levelsChanged: () => this.pio.interrupts.refresh(),
   });
 
-  outPinValues: number = 0;
-  outPinDirection: number = 0;
   /**
    * OUT_STICKY가 계속 내보내는 가장 최근의 OUT/SET 쓰기(§3.5.6.1 표 391). 레벨과 방향은 따로 기억한다(가정).
    * `mask`는 쓴 핀이고 `shifted`는 그 핀의 값이다. 없으면 내보낼 쓰기가 없다.
@@ -211,8 +209,6 @@ export class StateMachine {
     this.execCtrl = 0x1f << 12;
     this.shiftCtrl = 0b11 << 18;
     this.pinCtrl = 0x5 << 26;
-    this.outPinValues = 0;
-    this.outPinDirection = 0;
     // 블록 리셋은 RPPIO가 래치도 0으로 돌린다. 접어 넣지 않고 버린다.
     this.stickyPins = null;
     this.stickyDirs = null;
@@ -519,12 +515,10 @@ export class StateMachine {
   }
 
   setOutPinDirs(value: number) {
-    this.outPinDirection = value;
     this.driveDirs(value, this.outBase, this.outCount);
   }
 
   setOutPins(value: number) {
-    this.outPinValues = value;
     this.drivePins(value, this.outBase, this.outCount);
   }
 
@@ -1198,6 +1192,23 @@ export class RPPIO extends BasePeripheral implements Peripheral {
    * IRQ0 그룹이 `firstIrq`, IRQ1 그룹이 `firstIrq + 1` 라인을 구동한다.
    */
   readonly interrupts: InterruptRegisters;
+
+  /**
+   * GPIO 입력이 바뀌었음을 알린다.
+   * 켜져 있고 이 핀을 WAIT PIN으로 기다리는 상태 머신만 멈춤 조건을 다시 확인한다.
+   */
+  gpioOnInput(index: number) {
+    for (const machine of this.machines) {
+      if (
+        machine.enabled &&
+        machine.waiting &&
+        machine.waitType === WaitType.Pin &&
+        machine.waitIndex === index
+      ) {
+        machine.checkWait();
+      }
+    }
+  }
 
   /**
    * 명령 메모리, 상태 머신, IRQ 플래그, FDEBUG, 인터럽트 레지스터를 리셋값으로 돌리고 예약한 알람을 취소한다.

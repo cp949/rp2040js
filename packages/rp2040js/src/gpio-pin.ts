@@ -1,6 +1,5 @@
 import { FUNCTION_PWM } from './gpio-output-sources.js';
 import { padDriven, resolvePadLevel } from './gpio-pad.js';
-import { WaitType } from './peripherals/pio.js';
 import { RP2040 } from './rp2040.js';
 
 export enum GPIOPinState {
@@ -294,16 +293,7 @@ export class GPIOPin {
       this.rp2040.pwm.gpioOnInput(this.index);
     }
     for (const pio of this.rp2040.pio) {
-      for (const machine of pio.machines) {
-        if (
-          machine.enabled &&
-          machine.waiting &&
-          machine.waitType === WaitType.Pin &&
-          machine.waitIndex === this.index
-        ) {
-          machine.checkWait();
-        }
-      }
+      pio.gpioOnInput(this.index);
     }
   }
 
