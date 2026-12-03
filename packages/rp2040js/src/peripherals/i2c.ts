@@ -903,7 +903,6 @@ export class RPI2C extends BasePeripheral implements Peripheral {
           this.rxFIFO.reset();
           this.heldRead = null;
           if (stopHeld) {
-            // STOP_DET가 꺼진 뒤에 서지 않도록 상태 비트를 지우기 전에 끝낸다
             stopStarted = true;
             this.beginStop();
           }
