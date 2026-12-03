@@ -30,11 +30,11 @@ PIO 상태 머신 하나의 TX·RX FIFO와 그 FIFO가 바뀔 때 따라오는 �
 
 `onFull`은 가득 찬 RX FIFO에 넣지 못했을 때 남기는 기록이다.
 
-| 값      | 쓰는 곳                                  | 기록                                                                 |
-| ------- | ---------------------------------------- | -------------------------------------------------------------------- |
-| `block` | blocking PUSH, autopush                  | RXSTALL을 세우고 멈춤 래치를 둔다. 상태 머신은 멈춘다.               |
-| `drop`  | non-blocking PUSH                        | FDEBUG의 RXSTALL만 세운다. 데이터를 버린 한 번의 사건이다(§3.4.6.2). |
-| `none`  | 멈춘 PUSH를 풀리는 때 다시 시도하는 경우 | 기록하지 않는다. 멈춤은 이미 기록돼 있다.                            |
+| 값      | 쓰는 곳                                | 기록                                                                 |
+| ------- | -------------------------------------- | -------------------------------------------------------------------- |
+| `block` | blocking PUSH, autopush                | RXSTALL을 세우고 멈춤 래치를 둔다. 상태 머신은 멈춘다.               |
+| `drop`  | non-blocking PUSH                      | FDEBUG의 RXSTALL만 세운다. 데이터를 버린 한 번의 사건이다(§3.4.6.2). |
+| `none`  | 멈춘 PUSH가 풀릴 때 다시 시도하는 경우 | 기록하지 않는다. 멈춤은 이미 기록돼 있다.                            |
 
 `pullTx(true)`는 blocking PULL과 autopull OUT이 쓴다. non-blocking PULL은 멈추지 않으므로 `pullTx(false)`다.
 
@@ -43,7 +43,8 @@ PIO 상태 머신 하나의 TX·RX FIFO와 그 FIFO가 바뀔 때 따라오는 �
 - DREQ 레벨은 FIFO가 바뀔 때마다 알린다. TX는 "차지 않음", RX는 "비지 않음"이다([DREQ](07-dreq.md)).
 - 인터럽트 알림(`levelsChanged`)은 INTR의 TXNFULL(TX가 가득 참과 아님 사이) 또는 RXNEMPTY(RX가 빔과 아님 사이)가 바뀔 때만 보낸다. 이때가 아니면 INTR 값이 그대로여서 알려도 같은 라인 레벨이 간다.
 - `join()`은 두 FIFO를 비우고 깊이를 바꾸므로 조건을 보지 않고 알린다.
-- 이동 전에는 CPU 경로가 가득 참·빔이 될 때만 알리고 상태 머신 경로는 항상 알렸다. 두 규칙의 차이는 관측되지 않는다. `INTR`이 같으면 `sendLines()`가 같은 라인 레벨을 다시 보내고, `Nvic.setLine()`은 이미 high인 라인에서 pending을 새로 만들지 않는다(처리 중이면 활성 상태이고, 아니면 이미 pending이다). 이동 뒤에는 두 경로가 같은 조건을 쓴다.
+- CPU 경로와 상태 머신 경로는 같은 조건으로 알린다. INTR의 FIFO 비트가 같으면 알려도 같은 라인 레벨이 간다. `sendLines()`가 같은 레벨을 다시 보내고, `Nvic.setLine()`은 이미 high인 라인에서 pending을 새로 만들지 않기 때문이다(처리 중이면 활성 상태이고, 아니면 이미 pending이다).
+- INTR의 IRQ 플래그 비트(11:8)는 FIFO가 바꾸지 않으므로 이 알림에 들지 않는다. 플래그를 바꾸는 쪽이 `interrupts.refresh()`를 부른다. IRQ 명령, IRQ·IRQ_FORCE 쓰기는 `RPPIO.irqUpdated()`가, WAIT 1 IRQ가 플래그를 소비하는 `checkWait()`가 부른다.
 
 ## FDEBUG
 
@@ -60,5 +61,5 @@ PIO 상태 머신 하나의 TX·RX FIFO와 그 FIFO가 바뀔 때 따라오는 �
 
 ## 가정
 
-- 위 래치 해석 외에 데이터시트에서 정하지 않은 동작은 없다. 규칙 자체는 이전 구현을 그대로 옮겼다.
-- 상태 머신 리셋(`StateMachine.reset()`)은 `fifos.reset()`을 부르므로 FDEBUG도 같이 지워진다. 이전 구현은 `RPPIO.reset()`이 따로 지웠다.
+- 위 래치 해석 외에 데이터시트에서 정하지 않은 동작은 없다.
+- 상태 머신 리셋(`StateMachine.reset()`)은 `fifos.reset()`을 부르므로 FDEBUG의 자기 몫도 같이 지워진다.
