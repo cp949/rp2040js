@@ -551,3 +551,32 @@ describe('PIO: 인터럽트 레지스터와 IRQ 라인', () => {
     expect([IRQ1_INTF, IRQ1_INTE].map((reg) => rp2040.readUint32(reg))).toEqual([0, 0]);
   });
 });
+
+describe('PIO: 비트 31이 서도 부호 없는 값으로 읽는다', () => {
+  const PIO0_BASE = 0x50200000;
+  const PIO_IRQ_FLAGS = PIO0_BASE + 0x30;
+  const PIO_IRQ_FORCE = PIO0_BASE + 0x34;
+  const SM3_SHIFTCTRL = PIO0_BASE + 0x118;
+  const SM3_INSTR = PIO0_BASE + 0x120;
+
+  it('FJOIN_RX인 SM3의 RX FIFO가 8칸 차면 FLEVEL의 RX3 수준(bit 28~31)을 부호 없이 읽는다', () => {
+    const rp2040 = new RP2040(new SimulationClock());
+    rp2040.writeUint32(SM3_SHIFTCTRL, FJOIN_RX);
+    for (let i = 0; i < 8; i++) {
+      rp2040.writeUint32(SM3_INSTR, pioPUSH(false, false));
+    }
+    expect(rp2040.readUint32(FLEVEL)).toBe(0x80000000);
+  });
+
+  it('멈춘 PULL이 EXECCTRL.EXEC_STALLED(bit 31)를 켜면 EXECCTRL을 부호 없이 읽는다', () => {
+    const rp2040 = new RP2040(new SimulationClock());
+    rp2040.writeUint32(SM0_INSTR, pioPULL(false, true));
+    expect(rp2040.readUint32(SM0_EXECCTRL)).toBe((EXECCTRL_EXEC_STALLED | (0x1f << 12)) >>> 0);
+  });
+
+  it('IRQ_FORCE에 상위 비트를 써도 IRQ는 하위 8비트만 부호 없이 읽는다', () => {
+    const rp2040 = new RP2040(new SimulationClock());
+    rp2040.writeUint32(PIO_IRQ_FORCE, 0xffffffff);
+    expect(rp2040.readUint32(PIO_IRQ_FLAGS)).toBe(0xff);
+  });
+});

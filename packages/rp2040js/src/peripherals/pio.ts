@@ -832,7 +832,7 @@ export class StateMachine {
       case SM0_CLKDIV:
         return this.divider.read();
       case SM0_EXECCTRL:
-        return this.execCtrl;
+        return this.execCtrl >>> 0;
       case SM0_SHIFTCTRL:
         return this.shiftCtrl;
       case SM0_ADDR:
@@ -1202,14 +1202,15 @@ export class RPPIO extends BasePeripheral implements Peripheral {
         return this.fdebug;
       case FLEVEL:
         return (
-          (this.machines[0].fifos.txCount & 0xf) |
-          ((this.machines[0].fifos.rxCount & 0xf) << 4) |
-          ((this.machines[1].fifos.txCount & 0xf) << 8) |
-          ((this.machines[1].fifos.rxCount & 0xf) << 12) |
-          ((this.machines[2].fifos.txCount & 0xf) << 16) |
-          ((this.machines[2].fifos.rxCount & 0xf) << 20) |
-          ((this.machines[3].fifos.txCount & 0xf) << 24) |
-          ((this.machines[3].fifos.rxCount & 0xf) << 28)
+          ((this.machines[0].fifos.txCount & 0xf) |
+            ((this.machines[0].fifos.rxCount & 0xf) << 4) |
+            ((this.machines[1].fifos.txCount & 0xf) << 8) |
+            ((this.machines[1].fifos.rxCount & 0xf) << 12) |
+            ((this.machines[2].fifos.txCount & 0xf) << 16) |
+            ((this.machines[2].fifos.rxCount & 0xf) << 20) |
+            ((this.machines[3].fifos.txCount & 0xf) << 24) |
+            ((this.machines[3].fifos.rxCount & 0xf) << 28)) >>>
+          0
         );
 
       case IRQ:
@@ -1279,7 +1280,8 @@ export class RPPIO extends BasePeripheral implements Peripheral {
         this.inputSyncBypass = value;
         break;
       case IRQ_FORCE:
-        this.irq |= value;
+        // IRQ 플래그는 8개(7:0)라 위 비트는 저장하지 않는다(표 IRQ_FORCE)
+        this.irq |= value & 0xff;
         this.irqUpdated();
         break;
       default:
