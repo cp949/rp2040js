@@ -87,9 +87,10 @@ describe('GDBServer 레지스터 읽기(g, p)', () => {
     },
   );
 
-  it.each(['p17', 'p-1', 'pzz'])('%s처럼 없는 레지스터는 빈 응답이다', (packet) => {
+  // 빈 응답은 "지원하지 않는 패킷"이라는 뜻이라 GDB가 그 세션에서 p를 다시 쓰지 않는다. 없는 번호는 오류 응답으로 답한다.
+  it.each(['p17', 'p-1', 'pzz'])('%s처럼 없는 레지스터는 E00으로 답한다', (packet) => {
     const { server } = createServerWithRegisters();
-    expect(server.processGDBMessage(packet)).toBe(gdbMessage(''));
+    expect(server.processGDBMessage(packet)).toBe(gdbMessage('E00'));
   });
 
   it('BASEPRI(0x14)와 faultmask(0x15)를 읽으면 경고를 남기고 0을 돌려준다', () => {
@@ -135,6 +136,7 @@ describe('GDBServer 레지스터 쓰기(P) 배치', () => {
     const { server } = createServerWithRegisters();
     expect(server.processGDBMessage('P17=00')).toBe(gdbMessage('E00'));
     expect(server.processGDBMessage('P17=00000000')).toBe(gdbMessage('E00'));
+    expect(server.processGDBMessage('Pzz=00')).toBe(gdbMessage('E00'));
   });
 
   it.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14].map((n) => [hexLabel(n), n] as const))(

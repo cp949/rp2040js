@@ -186,10 +186,8 @@ export class GDBServer {
         const value = readRegister(core, registerIndex, (message) =>
           this.logger.warn(LOG_NAME, message),
         );
-        if (value !== undefined) {
-          return gdbMessage(value);
-        }
-        break;
+        // 빈 응답은 미지원 패킷이라는 뜻이라 GDB가 p를 다시 쓰지 않는다. 없는 번호는 오류로 답한다.
+        return gdbMessage(value ?? 'E00');
       }
 
       case 'P': {
