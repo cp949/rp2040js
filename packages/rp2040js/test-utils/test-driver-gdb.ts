@@ -65,7 +65,9 @@ export class GDBTestDriver implements ICortexTestDriver {
       const registerIndex = registerMap[key];
       if (registerIndex != null) {
         const value = registers[key] as number;
-        await this.gdbClient.writeRegister(registerIndex, value);
+        // 서버는 PRIMASK(19)~CONTROL(22)를 target XML의 비트 폭에 맞춰 1바이트로만 받는다.
+        const width = registerIndex >= 19 && registerIndex <= 22 ? 8 : 32;
+        await this.gdbClient.writeRegister(registerIndex, value, width);
       } else {
         haveFlagRegisters = true;
       }
