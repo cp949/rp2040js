@@ -6,7 +6,7 @@
 
 | 원인                                           | 판단                                                                                                                                                           |
 | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 정의되지 않은 16·32비트 인코딩                 | `executeInstruction()`이 부르는 `executeGroup0`~`executeGroupf`의 마지막 `else`(`raiseUndefinedInstruction()`). ARMv6-M 명령 인코딩 표에 없는 모든 인코딩이다. |
+| 정의되지 않은 16·32비트 인코딩                 | `executeInstruction()`이 부르는 `executeGroup0`~`executeGroupF`의 마지막 `else`(`raiseUndefinedInstruction()`). ARMv6-M 명령 인코딩 표에 없는 모든 인코딩이다. |
 | UDF(T1 `0xdexx`, T2 `UDF.W`)                   | 정의되지 않은 명령과 같은 경로다. `onBreak`를 부르지 않는다.                                                                                                   |
 | 코어 명령이 낸 버스 폴트 접근                  | 명령 시작과 끝의 `RP2040.busFaults`가 다르면 그 명령이 낸 폴트다.                                                                                              |
 | 32비트 접근(LDR·STR·LDMIA·STMIA)의 비정렬 주소 | 코어의 `readUint32`·`writeUint32`가 접근하지 않고 `busFaults`를 올린다.                                                                                        |

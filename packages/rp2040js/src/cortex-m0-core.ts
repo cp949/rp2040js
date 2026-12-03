@@ -795,22 +795,22 @@ export class CortexM0Core {
         deltaCycles = this.executeGroup9(opcode, opcode2, opcodePC);
         break;
       case 0xa:
-        deltaCycles = this.executeGroupa(opcode, opcode2, opcodePC);
+        deltaCycles = this.executeGroupA(opcode, opcode2, opcodePC);
         break;
       case 0xb:
-        deltaCycles = this.executeGroupb(opcode, opcode2, opcodePC);
+        deltaCycles = this.executeGroupB(opcode, opcode2, opcodePC);
         break;
       case 0xc:
-        deltaCycles = this.executeGroupc(opcode, opcode2, opcodePC);
+        deltaCycles = this.executeGroupC(opcode, opcode2, opcodePC);
         break;
       case 0xd:
-        deltaCycles = this.executeGroupd(opcode, opcode2, opcodePC);
+        deltaCycles = this.executeGroupD(opcode, opcode2, opcodePC);
         break;
       case 0xe:
-        deltaCycles = this.executeGroupe(opcode, opcode2, opcodePC);
+        deltaCycles = this.executeGroupE(opcode, opcode2, opcodePC);
         break;
       default: // 0xf
-        deltaCycles = this.executeGroupf(opcode, opcode2, opcodePC);
+        deltaCycles = this.executeGroupF(opcode, opcode2, opcodePC);
         break;
     }
 
@@ -828,8 +828,7 @@ export class CortexM0Core {
   }
 
   /**
-   * opcode 상위 4비트가 0x0인 명령을 실행하고 사이클 수를 돌려준다.
-   * 원래 executeInstruction()의 else-if 사슬에서 이 그룹 몫만 순서 그대로 옮겼다.
+   * opcode 상위 4비트가 0x0인 명령(즉시값 시프트 LSLS·LSRS)을 실행하고 사이클 수를 돌려준다.
    */
   private executeGroup0(opcode: number, opcode2: number, opcodePC: number) {
     // LSLS (immediate)
@@ -864,8 +863,7 @@ export class CortexM0Core {
   }
 
   /**
-   * opcode 상위 4비트가 0x1인 명령을 실행하고 사이클 수를 돌려준다.
-   * 원래 executeInstruction()의 else-if 사슬에서 이 그룹 몫만 순서 그대로 옮겼다.
+   * opcode 상위 4비트가 0x1인 명령(즉시값 시프트 ASRS, 레지스터·3비트 즉시값 ADDS·SUBS)을 실행하고 사이클 수를 돌려준다.
    */
   private executeGroup1(opcode: number, opcode2: number, opcodePC: number) {
     // ADDS (Encoding T1)
@@ -917,8 +915,7 @@ export class CortexM0Core {
   }
 
   /**
-   * opcode 상위 4비트가 0x2인 명령을 실행하고 사이클 수를 돌려준다.
-   * 원래 executeInstruction()의 else-if 사슬에서 이 그룹 몫만 순서 그대로 옮겼다.
+   * opcode 상위 4비트가 0x2인 명령(8비트 즉시값 MOVS·CMP)을 실행하고 사이클 수를 돌려준다.
    */
   private executeGroup2(opcode: number, opcode2: number, opcodePC: number) {
     // CMP immediate
@@ -943,8 +940,7 @@ export class CortexM0Core {
   }
 
   /**
-   * opcode 상위 4비트가 0x3인 명령을 실행하고 사이클 수를 돌려준다.
-   * 원래 executeInstruction()의 else-if 사슬에서 이 그룹 몫만 순서 그대로 옮겼다.
+   * opcode 상위 4비트가 0x3인 명령(8비트 즉시값 ADDS·SUBS)을 실행하고 사이클 수를 돌려준다.
    */
   private executeGroup3(opcode: number, opcode2: number, opcodePC: number) {
     // ADDS (Encoding T2)
@@ -967,8 +963,7 @@ export class CortexM0Core {
   }
 
   /**
-   * opcode 상위 4비트가 0x4인 명령을 실행하고 사이클 수를 돌려준다.
-   * 원래 executeInstruction()의 else-if 사슬에서 이 그룹 몫만 순서 그대로 옮겼다.
+   * opcode 상위 4비트가 0x4인 명령(데이터 처리(ADCS·ANDS 등 레지스터끼리 연산), 특수 데이터(ADD·CMP·MOV 상위 레지스터), BX·BLX, LDR 리터럴)을 실행하고 사이클 수를 돌려준다.
    */
   private executeGroup4(opcode: number, opcode2: number, opcodePC: number) {
     let deltaCycles = 1;
@@ -1188,8 +1183,7 @@ export class CortexM0Core {
   }
 
   /**
-   * opcode 상위 4비트가 0x5인 명령을 실행하고 사이클 수를 돌려준다.
-   * 원래 executeInstruction()의 else-if 사슬에서 이 그룹 몫만 순서 그대로 옮겼다.
+   * opcode 상위 4비트가 0x5인 명령(레지스터 오프셋 로드·스토어(LDR·LDRB·LDRH·LDRSB·LDRSH·STR·STRB·STRH))을 실행하고 사이클 수를 돌려준다.
    */
   private executeGroup5(opcode: number, opcode2: number, opcodePC: number) {
     let deltaCycles = 1;
@@ -1273,8 +1267,7 @@ export class CortexM0Core {
   }
 
   /**
-   * opcode 상위 4비트가 0x6인 명령을 실행하고 사이클 수를 돌려준다.
-   * 원래 executeInstruction()의 else-if 사슬에서 이 그룹 몫만 순서 그대로 옮겼다.
+   * opcode 상위 4비트가 0x6인 명령(즉시 오프셋 워드 LDR·STR)을 실행하고 사이클 수를 돌려준다.
    */
   private executeGroup6(opcode: number, opcode2: number, opcodePC: number) {
     let deltaCycles = 1;
@@ -1304,8 +1297,7 @@ export class CortexM0Core {
   }
 
   /**
-   * opcode 상위 4비트가 0x7인 명령을 실행하고 사이클 수를 돌려준다.
-   * 원래 executeInstruction()의 else-if 사슬에서 이 그룹 몫만 순서 그대로 옮겼다.
+   * opcode 상위 4비트가 0x7인 명령(즉시 오프셋 바이트 LDRB·STRB)을 실행하고 사이클 수를 돌려준다.
    */
   private executeGroup7(opcode: number, opcode2: number, opcodePC: number) {
     let deltaCycles = 1;
@@ -1335,8 +1327,7 @@ export class CortexM0Core {
   }
 
   /**
-   * opcode 상위 4비트가 0x8인 명령을 실행하고 사이클 수를 돌려준다.
-   * 원래 executeInstruction()의 else-if 사슬에서 이 그룹 몫만 순서 그대로 옮겼다.
+   * opcode 상위 4비트가 0x8인 명령(즉시 오프셋 반워드 LDRH·STRH)을 실행하고 사이클 수를 돌려준다.
    */
   private executeGroup8(opcode: number, opcode2: number, opcodePC: number) {
     let deltaCycles = 1;
@@ -1366,8 +1357,7 @@ export class CortexM0Core {
   }
 
   /**
-   * opcode 상위 4비트가 0x9인 명령을 실행하고 사이클 수를 돌려준다.
-   * 원래 executeInstruction()의 else-if 사슬에서 이 그룹 몫만 순서 그대로 옮겼다.
+   * opcode 상위 4비트가 0x9인 명령(SP 기준 LDR·STR)을 실행하고 사이클 수를 돌려준다.
    */
   private executeGroup9(opcode: number, opcode2: number, opcodePC: number) {
     let deltaCycles = 1;
@@ -1395,10 +1385,9 @@ export class CortexM0Core {
   }
 
   /**
-   * opcode 상위 4비트가 0xa인 명령을 실행하고 사이클 수를 돌려준다.
-   * 원래 executeInstruction()의 else-if 사슬에서 이 그룹 몫만 순서 그대로 옮겼다.
+   * opcode 상위 4비트가 0xa인 명령(ADR, SP 기준 ADD(레지스터에 대입))을 실행하고 사이클 수를 돌려준다.
    */
-  private executeGroupa(opcode: number, opcode2: number, opcodePC: number) {
+  private executeGroupA(opcode: number, opcode2: number, opcodePC: number) {
     // ADD (register = SP plus immediate)
     if (opcode >> 11 === 0b10101) {
       const imm8 = opcode & 0xff;
@@ -1419,10 +1408,9 @@ export class CortexM0Core {
   }
 
   /**
-   * opcode 상위 4비트가 0xb인 명령을 실행하고 사이클 수를 돌려준다.
-   * 원래 executeInstruction()의 else-if 사슬에서 이 그룹 몫만 순서 그대로 옮겼다.
+   * opcode 상위 4비트가 0xb인 명령(SP 가감산, PUSH·POP, CPSID·CPSIE, REV 계열, SXT·UXT, BKPT, 힌트(NOP·SEV·WFE·WFI·YIELD))을 실행하고 사이클 수를 돌려준다.
    */
-  private executeGroupb(opcode: number, opcode2: number, opcodePC: number) {
+  private executeGroupB(opcode: number, opcode2: number, opcodePC: number) {
     let deltaCycles = 1;
     // ADD (SP plus immediate)
     if (opcode >> 7 === 0b101100000) {
@@ -1579,6 +1567,7 @@ export class CortexM0Core {
       this.logger.info(LOG_NAME, 'Yield');
     }
     // 할당되지 않은 힌트. ARMv6-M은 NOP처럼 실행한다. 하위 4비트가 0이 아닌 0xbfXY는 IT(ARMv7-M)라 정의되지 않았다.
+    // 0xbfX0 전체에 맞으므로 NOP·SEV·WFE·WFI·YIELD 분기 뒤에 와야 한다.
     else if (opcode >> 8 === 0b10111111 && (opcode & 0xf) === 0) {
       // Do nothing!
     }
@@ -1590,10 +1579,9 @@ export class CortexM0Core {
   }
 
   /**
-   * opcode 상위 4비트가 0xc인 명령을 실행하고 사이클 수를 돌려준다.
-   * 원래 executeInstruction()의 else-if 사슬에서 이 그룹 몫만 순서 그대로 옮겼다.
+   * opcode 상위 4비트가 0xc인 명령(LDMIA·STMIA)을 실행하고 사이클 수를 돌려준다.
    */
-  private executeGroupc(opcode: number, opcode2: number, opcodePC: number) {
+  private executeGroupC(opcode: number, opcode2: number, opcodePC: number) {
     let deltaCycles = 1;
     // LDMIA
     if (opcode >> 11 === 0b11001) {
@@ -1637,10 +1625,9 @@ export class CortexM0Core {
   }
 
   /**
-   * opcode 상위 4비트가 0xd인 명령을 실행하고 사이클 수를 돌려준다.
-   * 원래 executeInstruction()의 else-if 사슬에서 이 그룹 몫만 순서 그대로 옮겼다.
+   * opcode 상위 4비트가 0xd인 명령(조건 분기 B, SVC, UDF)을 실행하고 사이클 수를 돌려준다.
    */
-  private executeGroupd(opcode: number, opcode2: number, opcodePC: number) {
+  private executeGroupD(opcode: number, opcode2: number, opcodePC: number) {
     let deltaCycles = 1;
     // B (with cond)
     if (opcode >> 12 === 0b1101 && ((opcode >> 9) & 0x7) !== 0b111) {
@@ -1677,10 +1664,9 @@ export class CortexM0Core {
   }
 
   /**
-   * opcode 상위 4비트가 0xe인 명령을 실행하고 사이클 수를 돌려준다.
-   * 원래 executeInstruction()의 else-if 사슬에서 이 그룹 몫만 순서 그대로 옮겼다.
+   * opcode 상위 4비트가 0xe인 명령(무조건 분기 B. 0xe8xx~0xefxx(32비트 접두)는 정의되지 않은 명령이다)을 실행하고 사이클 수를 돌려준다.
    */
-  private executeGroupe(opcode: number, opcode2: number, opcodePC: number) {
+  private executeGroupE(opcode: number, opcode2: number, opcodePC: number) {
     let deltaCycles = 1;
     // B
     if (opcode >> 11 === 0b11100) {
@@ -1699,10 +1685,9 @@ export class CortexM0Core {
   }
 
   /**
-   * opcode 상위 4비트가 0xf인 명령을 실행하고 사이클 수를 돌려준다.
-   * 원래 executeInstruction()의 else-if 사슬에서 이 그룹 몫만 순서 그대로 옮겼다.
+   * opcode 상위 4비트가 0xf인 명령(32비트 명령(BL, DMB·DSB·ISB, MRS, MSR, UDF T2))을 실행하고 사이클 수를 돌려준다.
    */
-  private executeGroupf(opcode: number, opcode2: number, opcodePC: number) {
+  private executeGroupF(opcode: number, opcode2: number, opcodePC: number) {
     let deltaCycles = 1;
     // BL
     if (opcode >> 11 === 0b11110 && opcode2 >> 14 === 0b11 && ((opcode2 >> 12) & 0x1) == 1) {
