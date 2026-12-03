@@ -506,3 +506,38 @@ describe('PIO: SM_RESTART가 sticky를 거둘 때 핀 알림', () => {
     expect(states.map((seen) => seen.at(-1))).toEqual([GPIOPinState.High, GPIOPinState.High]);
   });
 });
+
+// 핀 래치와 OUT_STICKY 창의 경계 동작을 고정한다. 핀 출력 module을 분리할 때 바뀌지 않아야 하는 규칙이다.
+describe('PIO: 핀 래치와 OUT_STICKY 창의 경계', () => {
+  const SM0_PINCTRL_ADDR = 0x502000dc;
+  const SM1_EXECCTRL = 0x502000e4;
+  const SM1_INSTR = 0x502000f0;
+  const SM1_PINCTRL = 0x502000f4;
+  const OUT_STICKY = 1 << 17;
+  const SIDESET_COUNT_SHIFT = 29;
+  const NOP_SIDE_1 = 0xb042; // MOV Y, Y side 1 (SIDESET_COUNT 1, 선택 사이드셋 아님)
+
+  it('OUT_STICKY가 켜진 상태 머신의 사이드셋 쓰기는 sticky가 되지 않는다', () => {
+    const rp2040 = new RP2040();
+    rp2040.writeUint32(SM0_PINCTRL_ADDR, 1 << SET_COUNT_SHIFT);
+    rp2040.writeUint32(SM1_PINCTRL, 1 << SIDESET_COUNT_SHIFT);
+    rp2040.writeUint32(SM1_EXECCTRL, (0x1f << 12) | OUT_STICKY);
+    rp2040.writeUint32(SM1_INSTR, NOP_SIDE_1);
+    expect(rp2040.readUint32(DBG_PADOUT) & 1).toBe(1);
+    // 사이드셋은 sticky가 아니라 낮은 번호 SM0의 이후 쓰기가 값을 바꾼다
+    rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0));
+    expect(rp2040.readUint32(DBG_PADOUT) & 1).toBe(0);
+  });
+
+  it('GPIO31을 넘어 GPIO0으로 이어지는 sticky 창도 다른 상태 머신의 이후 쓰기에 가려지지 않는다', () => {
+    const rp2040 = new RP2040();
+    // SM1: GPIO30~GPIO1 네 핀(GPIO30·31은 없는 핀), SM0: GPIO0~3 네 핀
+    rp2040.writeUint32(SM1_PINCTRL, (4 << SET_COUNT_SHIFT) | (30 << SET_COUNT_BASE));
+    rp2040.writeUint32(SM0_PINCTRL_ADDR, 4 << SET_COUNT_SHIFT);
+    rp2040.writeUint32(SM1_EXECCTRL, (0x1f << 12) | OUT_STICKY);
+    rp2040.writeUint32(SM1_INSTR, pioSET(PIO_DEST_PINS, 0b1111));
+    rp2040.writeUint32(SM0_INSTR, pioSET(PIO_DEST_PINS, 0));
+    // GPIO30·GPIO31은 없는 핀이라 래치에서 잘린다. GPIO0·GPIO1만 sticky로 남는다.
+    expect(rp2040.readUint32(DBG_PADOUT)).toBe(0b11);
+  });
+});
