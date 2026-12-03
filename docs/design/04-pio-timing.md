@@ -22,6 +22,8 @@
 
 ## 명령 사이클 규칙
 
+ISR·OSR·두 카운트와 IN·OUT·PUSH·PULL·autopush·autopull 규칙은 `PioShifter`(`peripherals/pio-shifter.ts`)가 가진다. 아래 autopull·PUSH·PULL 규칙은 이 module의 규칙이다. `StateMachine`은 module이 알려 주는 멈춤(넣지 못한 ISR 값, TX FIFO 대기)으로 `wait`·`checkWait`·PC·delay를 처리한다.
+
 | 상황               | 규칙                                                                                                           |
 | ------------------ | -------------------------------------------------------------------------------------------------------------- |
 | delay              | 명령이 끝난 사이클 뒤에 `delayCounter`만큼 아무것도 실행하지 않는다(§3.2.2).                                   |
@@ -51,4 +53,5 @@
 ## 테스트
 
 - 명령 사이클 규칙은 `pio.step()`으로 사이클 하나씩 진행해 확인한다.
+- `peripherals/pio-shifter.spec.ts`는 `PioShifter`의 IN·OUT 방향, 카운트 포화, 임계값 경계, PUSH·PULL no-op 조건, 백그라운드 autopull을 칩 없이 확인한다.
 - 분주기는 `SimulationClock.tick()`으로 사이클을 진행해 확인한다. 테스트 드라이버는 `advanceClock()`을 쓴다.

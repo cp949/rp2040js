@@ -5,6 +5,7 @@ import { DREQChannel } from './dma.js';
 import { InterruptRegisters, standardGroup } from './interrupt-registers.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
 import { PioFifoPair } from './pio-fifo.js';
+import { PioShifter } from './pio-shifter.js';
 
 // Generic registers
 const CTRL = 0x000;
@@ -42,14 +43,10 @@ const FSTAT_RXEMPTY = 1 << 8;
 const FSTAT_RXFULL = 1 << 0;
 
 // SHIFTCTRL bits
-const SHIFTCTRL_AUTOPUSH = 1 << 16;
 // 표 392: bit 31 = FJOIN_RX, bit 30 = FJOIN_TX
 const SHIFTCTRL_FJOIN_TX = 1 << 30;
 const SHIFTCTRL_FJOIN_RX = 1 << 31;
 const SHIFTCTRL_FJOIN_MASK = (SHIFTCTRL_FJOIN_TX | SHIFTCTRL_FJOIN_RX) >>> 0;
-const SHIFTCTRL_AUTOPULL = 1 << 17;
-const SHIFTCTRL_IN_SHIFTDIR = 1 << 18; // 1 = shift input shift register to right (data enters from left). 0 = to left
-const SHIFTCTRL_OUT_SHIFTDIR = 1 << 19; // 1 = shift out of output shift register to right. 0 = to left
 
 // EXECCTRL bits
 const EXECCTRL_STATUS_SEL = 1 << 4;
@@ -118,10 +115,6 @@ export class StateMachine {
   x: number = 0;
   y: number = 0;
   pc: number = 0;
-  inputShiftReg = 0;
-  inputShiftCount = 0;
-  outputShiftReg = 0;
-  outputShiftCount = 0;
   /** 명령이 끝난 뒤 남은 delay 사이클. 0보다 크면 상태 머신은 이 사이클을 아무것도 실행하지 않고 보낸다. */
   delayCounter = 0;
 
@@ -142,6 +135,8 @@ export class StateMachine {
     rxRequest: (level) => this.rp2040.dreq.set(this.dreqRx, level),
     levelsChanged: () => this.pio.interrupts.refresh(),
   });
+  /** ISR·OSR·두 카운트와 IN·OUT·PUSH·PULL·autopush·autopull 규칙 */
+  readonly shifter = new PioShifter({ shiftCtrl: () => this.shiftCtrl, fifos: this.fifos });
 
   /**
    * OUT_STICKY가 계속 내보내는 가장 최근의 OUT/SET 쓰기(§3.5.6.1 표 391). 레벨과 방향은 따로 기억한다(가정).
@@ -177,17 +172,47 @@ export class StateMachine {
     this.fifos.reset();
   }
 
+  get inputShiftReg() {
+    return this.shifter.isr;
+  }
+
+  set inputShiftReg(value: number) {
+    this.shifter.isr = value;
+  }
+
+  get inputShiftCount() {
+    return this.shifter.isrCount;
+  }
+
+  set inputShiftCount(value: number) {
+    this.shifter.isrCount = value;
+  }
+
+  get outputShiftReg() {
+    return this.shifter.osr;
+  }
+
+  set outputShiftReg(value: number) {
+    this.shifter.osr = value;
+  }
+
+  get outputShiftCount() {
+    return this.shifter.osrCount;
+  }
+
+  set outputShiftCount(value: number) {
+    this.shifter.osrCount = value;
+  }
+
   /** 상태 머신을 끄고 레지스터·FIFO·멈춤 상태를 생성 직후 값으로 돌린다. */
   reset() {
     this.enabled = false;
     this.x = 0;
     this.y = 0;
     this.pc = 0;
-    this.inputShiftReg = 0;
-    this.inputShiftCount = 0;
-    this.outputShiftReg = 0;
     // 리셋과 SM_RESTART에서 OSR 카운터는 32다. 더 밀어낼 비트가 없다(§3.5.4).
-    this.outputShiftCount = 32;
+    this.shifter.restart();
+    this.shifter.osr = 0;
     this.delayCounter = 0;
     this.execOpcode = 0;
     this.execValid = false;
@@ -289,7 +314,7 @@ export class StateMachine {
 
       // !OSRE: output shift register not empty
       case 0b111:
-        return this.outputShiftCount < this.pullThreshold;
+        return !this.shifter.osrEmpty;
     }
 
     this.pio.error(`jmpCondition with unsupported condition: ${condition}`);
@@ -330,11 +355,11 @@ export class StateMachine {
 
       // ISR
       case 0b110:
-        return this.inputShiftReg;
+        return this.shifter.isr;
 
       // OSR
       case 0b111:
-        return this.outputShiftReg;
+        return this.shifter.osr;
     }
 
     this.pio.error(`inSourceValue with unsupported source: ${source}`);
@@ -397,8 +422,8 @@ export class StateMachine {
 
       // ISR (also sets ISR shift counter to Bit count)
       case 0b110:
-        this.inputShiftReg = value;
-        this.inputShiftCount = bitCount;
+        this.shifter.isr = value;
+        this.shifter.isrCount = bitCount;
         break;
 
       // EXEC (Execute OSR shift data as instruction)
@@ -407,16 +432,6 @@ export class StateMachine {
         this.execValid = true;
         break;
     }
-  }
-
-  get pushThreshold() {
-    const value = (this.shiftCtrl >> 20) & 0x1f;
-    return value ? value : 32;
-  }
-
-  get pullThreshold() {
-    const value = (this.shiftCtrl >> 25) & 0x1f;
-    return value ? value : 32;
   }
 
   get sidesetCount() {
@@ -514,28 +529,8 @@ export class StateMachine {
   outInstruction(arg: number) {
     const bitCount = arg & 0x1f;
     const destination = arg >> 5;
-
-    if (bitCount === 0) {
-      // 32비트를 모두 밀어내므로 OSR에는 0이 남는다(§3.4.5.2). JS의 `>>> 32`는 시프트하지 않아 따로 처리한다.
-      const value = this.outputShiftReg >>> 0;
-      this.outputShiftReg = 0;
-      this.writeOutValue(destination, value, 32);
-      this.outputShiftCount = 32;
-    } else {
-      if (this.shiftCtrl & SHIFTCTRL_OUT_SHIFTDIR) {
-        const value = this.outputShiftReg & ((1 << bitCount) - 1);
-        this.outputShiftReg >>>= bitCount;
-        this.writeOutValue(destination, value, bitCount);
-      } else {
-        const value = this.outputShiftReg >>> (32 - bitCount);
-        this.outputShiftReg <<= bitCount;
-        this.writeOutValue(destination, value, bitCount);
-      }
-      this.outputShiftCount += bitCount;
-      if (this.outputShiftCount > 32) {
-        this.outputShiftCount = 32;
-      }
-    }
+    const value = this.shifter.shiftOut(bitCount);
+    this.writeOutValue(destination, value, bitCount || 32);
   }
 
   executeInstruction(opcode: number) {
@@ -575,54 +570,23 @@ export class StateMachine {
 
       /* IN */
       case 0b010: {
-        const bitCount = arg & 0x1f;
-        let sourceValue = this.inSourceValue(arg >> 5);
-
-        if (bitCount == 0) {
-          this.inputShiftReg = sourceValue;
-          this.inputShiftCount = 32;
-        } else {
-          sourceValue &= (1 << bitCount) - 1;
-          if (this.shiftCtrl & SHIFTCTRL_IN_SHIFTDIR) {
-            this.inputShiftReg >>>= bitCount;
-            this.inputShiftReg |= sourceValue << (32 - bitCount);
-          } else {
-            this.inputShiftReg <<= bitCount;
-            this.inputShiftReg |= sourceValue;
-          }
-          this.inputShiftCount += bitCount;
-          if (this.inputShiftCount > 32) {
-            this.inputShiftCount = 32;
-          }
+        const blockedValue = this.shifter.shiftIn(this.inSourceValue(arg >> 5), arg & 0x1f);
+        if (blockedValue !== null) {
+          this.wait(WaitType.rxFIFO, false, blockedValue);
         }
-
-        if (this.shiftCtrl & SHIFTCTRL_AUTOPUSH && this.inputShiftCount >= this.pushThreshold) {
-          if (!this.fifos.pushRx(this.inputShiftReg, 'block')) {
-            this.wait(WaitType.rxFIFO, false, this.inputShiftReg);
-          }
-          this.inputShiftCount = 0;
-          this.inputShiftReg = 0;
-        }
-
         break;
       }
 
       /* OUT */
       case 0b011: {
-        if (this.shiftCtrl & SHIFTCTRL_AUTOPULL && this.outputShiftCount >= this.pullThreshold) {
-          this.outputShiftCount = 0;
-          const pulled = this.fifos.pullTx(true);
-          if (pulled !== null) {
-            this.outputShiftReg = pulled;
-          } else {
-            this.wait(WaitType.Out, false, arg);
-          }
+        if (this.shifter.autopullPending && this.shifter.pull(true, false, this.x)) {
+          this.wait(WaitType.Out, false, arg);
         }
 
         if (!this.waiting) {
           this.outInstruction(arg);
           // 시프트로 카운트가 임계값에 닿으면 같은 사이클에 다시 채운다(§3.5.4.2 OUT 사이클 의사코드)
-          this.autopullRefill();
+          this.shifter.refill();
         }
         break;
       }
@@ -636,44 +600,16 @@ export class StateMachine {
           break;
         }
         if (arg & 0x80) {
-          // PULL
-          // 카운트가 PULL_THRESH 아래이고 다음 중 하나면 no-op이다. 카운트도 바꾸지 않는다.
-          // - IfEmpty=1이다(§3.4.7.2).
-          // - autopull이 켜져 있다. OSR이 가득 찬 것으로 보고 barrier로 동작한다(§3.4.7.2 Note, §3.5.4.2).
-          // 그 밖에는 TX FIFO에서 꺼낸다. FIFO가 비면 Block에 따라 멈추거나 X를 복사한다.
-          const ifEmpty = ifFullOrEmpty;
-          if (
-            (ifEmpty || this.shiftCtrl & SHIFTCTRL_AUTOPULL) &&
-            this.outputShiftCount < this.pullThreshold
-          ) {
-            break;
-          }
-          // non-blocking PULL은 멈추지 않으므로 TXSTALL을 세우지 않는다.
-          // FDEBUG.TXSTALL은 blocking PULL과 autopull OUT의 멈춤만 정의한다.
-          const pulled = this.fifos.pullTx(block);
-          if (pulled !== null) {
-            this.outputShiftReg = pulled;
-          } else if (block) {
+          // PULL. no-op 조건(IfEmpty, autopull barrier)과 FIFO가 빈 경우는 shifter가 정한다.
+          if (this.shifter.pull(block, ifFullOrEmpty, this.x)) {
             this.wait(WaitType.txFIFO, false, 0);
-          } else {
-            this.outputShiftReg = this.x;
           }
-          this.outputShiftCount = 0;
         } else {
           // PUSH
-          // IfFull=1이고 카운트가 PUSH_THRESH 아래이면 no-op이다. ISR과 카운트도 바꾸지 않는다(§3.4.6.2).
-          // autopush 설정과는 관계없다. PULL과 달리 autopush는 PUSH 동작을 바꾸지 않는다(§3.5.4.2).
-          const ifFull = ifFullOrEmpty;
-          if (ifFull && this.inputShiftCount < this.pushThreshold) {
-            break;
+          const blockedValue = this.shifter.push(block, ifFullOrEmpty);
+          if (blockedValue !== null) {
+            this.wait(WaitType.rxFIFO, false, blockedValue);
           }
-          // non-blocking PUSH는 데이터를 버린 한 번의 사건이다. FDEBUG에만 RXSTALL을 세우고
-          // 멈춤 래치는 두지 않아 write-1-to-clear로 지워진다(§3.4.6.2).
-          if (!this.fifos.pushRx(this.inputShiftReg, block ? 'block' : 'drop') && block) {
-            this.wait(WaitType.rxFIFO, false, this.inputShiftReg);
-          }
-          this.inputShiftReg = 0;
-          this.inputShiftCount = 0;
         }
         break;
       }
@@ -789,25 +725,7 @@ export class StateMachine {
     // delay 사이클과 멈춘 명령의 사이클도 OUT 사이클이 아니므로 채운다.
     // 멈춘 OUT·PULL은 카운트를 0으로 두므로 여기서 채우지 않는다.
     // 멈춘 OUT의 카운트 0은 하드웨어와 다른 단순화다. 하드웨어는 채우기 전까지 임계값 이상으로 남긴다.
-    this.autopullRefill();
-  }
-
-  /** autopull이 켜져 있고 OSR 카운트가 임계값 이상이며 TX FIFO에 데이터가 있으면 OSR을 채운다(§3.5.4.2). */
-  private autopullRefill() {
-    if (!this.autopullPending) {
-      return;
-    }
-    const pulled = this.fifos.pullTx(false);
-    if (pulled === null) {
-      return;
-    }
-    this.outputShiftReg = pulled;
-    this.outputShiftCount = 0;
-  }
-
-  /** autopull이 켜져 있고 OSR 카운트가 임계값 이상이라 TX FIFO 데이터를 기다린다 */
-  private get autopullPending() {
-    return !!(this.shiftCtrl & SHIFTCTRL_AUTOPULL) && this.outputShiftCount >= this.pullThreshold;
+    this.shifter.refill();
   }
 
   private runCycle() {
@@ -899,14 +817,14 @@ export class StateMachine {
 
       // ISR (Input shift counter is reset to 0 by this operation, i.e. empty)
       case 0b110:
-        this.inputShiftReg = value;
-        this.inputShiftCount = 0;
+        this.shifter.isr = value;
+        this.shifter.isrCount = 0;
         break;
 
       // OSR (Output shift counter is reset to 0 by this operation, i.e. full)
       case 0b111:
-        this.outputShiftReg = value;
-        this.outputShiftCount = 0;
+        this.shifter.osr = value;
+        this.shifter.osrCount = 0;
         break;
     }
   }
@@ -997,9 +915,7 @@ export class StateMachine {
   restart() {
     this.delayCounter = 0;
     this.execValid = false;
-    this.inputShiftCount = 0;
-    this.outputShiftCount = 32;
-    this.inputShiftReg = 0;
+    this.shifter.restart();
     this.cancelWait();
     // OUT_STICKY가 내보내던 쓰기를 거둔다. 핀 값은 마지막으로 적용된 값이 남는다(표 390 SM_RESTART).
     this.releaseSticky();
@@ -1044,7 +960,7 @@ export class StateMachine {
    * 백그라운드 autopull로 채울 데이터가 있으면 다음 틱이다.
    */
   cyclesUntilAction() {
-    const ticks = this.autopullPending && !this.fifos.txEmpty ? 1 : this.delayCounter + 1;
+    const ticks = this.shifter.autopullPending && !this.fifos.txEmpty ? 1 : this.delayCounter + 1;
     return Math.max(1, Math.ceil((ticks * this.divisor - this.dividerAcc) / 256));
   }
 
@@ -1089,7 +1005,7 @@ export class StateMachine {
       case WaitType.txFIFO: {
         const pulled = this.fifos.pullTx(false);
         if (pulled !== null) {
-          this.outputShiftReg = pulled;
+          this.shifter.osr = pulled;
           this.waiting = false;
         }
         break;
@@ -1098,7 +1014,7 @@ export class StateMachine {
       case WaitType.Out: {
         const pulled = this.fifos.pullTx(false);
         if (pulled !== null) {
-          this.outputShiftReg = pulled;
+          this.shifter.osr = pulled;
           // OUT PC만 updatePC를 내린다. 멈춤 동안 내려 둔 값은 바로 되돌린다
           this.updatePC = true;
           this.outInstruction(this.waitIndex);
