@@ -91,7 +91,7 @@
 - 창 끝 3바이트 안의 비정렬 접근은 그 창의 마지막 워드에 닿는다. 주변장치·SIO·PPB는 정렬한 offset을 받는다.
 - 8·16비트 접근은 32비트 접근으로 바꿀 때 이미 정렬한 주소를 쓴다. 16비트 쓰기의 워드 경계 분할은 "8·16비트 접근" 절에 있다.
 - 하드웨어는 비정렬 워드 접근에서 HardFault를 낸다(§2.4.8 표 110 `CCR.UNALIGN_TRP`). 버스는 `RP2040.busFaults`를 올리고, 코어 명령이 낸 폴트만 HardFault가 된다([HardFault와 lockup](05-hardfault.md)).
-- 코어의 `readUint32`·`writeUint32`는 비정렬 주소에서 버스에 접근하지 않고 `busFaults`만 올린다. 위 내림 정렬은 코어를 거치지 않는 접근(DMA·GDB·테스트)에만 일어난다. `bus.spec.ts`와 `dma-bus-error.spec.ts`가 이 동작을 고정한다.
+- 코어의 `readUint32`·`writeUint32`는 비정렬 주소에서 버스에 접근하지 않고 `busFaults`만 올린다. 위 내림 정렬은 코어를 거치지 않는 접근(DMA·GDB·테스트)에만 일어난다. `bus-unaligned.spec.ts`와 `dma-bus-error.spec.ts`가 이 동작을 고정한다.
 
 ## 데이터시트와 다르게 둔 동작
 
@@ -130,4 +130,4 @@
 | 쓰기 전용 레지스터 읽기           | 선언 표를 쓰는 레지스터는 0이다. 나머지는 블록 코드에 따른다.                                              |
 
 - 선언 표는 [레지스터 선언 표](19-register-table.md)가 정한다. 선언 표를 쓰는 블록의 예약 비트 규칙이 위와 같다.
-- `0xffffffff` 읽기는 `peripheral.spec.ts`, `xip-ctrl.spec.ts`, `bus.spec.ts`가 고정한다.
+- `0xffffffff` 읽기는 `peripheral.spec.ts`, `xip-ctrl.spec.ts`, `bus-windows.spec.ts`가 고정한다.
