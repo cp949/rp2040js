@@ -1184,6 +1184,7 @@ describe('PIO', () => {
     });
 
     // DMA DREQ는 레지스터로 읽을 수 없어 테스트 드라이버 대신 RP2040 인스턴스를 직접 쓴다.
+    // FJOIN별 DREQ 규칙은 pio-fifo.spec.ts가 칩 없이 확인한다. 여기서는 SHIFTCTRL 쓰기가 DREQ 채널 TX0·RX0까지 이어지는지만 본다.
     it('FJOIN 변경 직후 DMA DREQ가 새 FIFO 상태를 반영한다', () => {
       const rp2040 = new RP2040();
       const { dreq } = rp2040;

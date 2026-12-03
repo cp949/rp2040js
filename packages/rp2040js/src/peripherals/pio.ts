@@ -1,10 +1,10 @@
 import { FUNCTION_PIO0, FUNCTION_PIO1 } from '../gpio-output-sources.js';
 import { RP2040 } from '../rp2040.js';
 import { bitReverse } from '../utils/bit.js';
-import { FIFO } from '../utils/fifo.js';
 import { DREQChannel } from './dma.js';
 import { InterruptRegisters, standardGroup } from './interrupt-registers.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
+import { PioFifoPair } from './pio-fifo.js';
 
 // Generic registers
 const CTRL = 0x000;
@@ -52,21 +52,12 @@ const FSTAT_TXFULL = 1 << 16;
 const FSTAT_RXEMPTY = 1 << 8;
 const FSTAT_RXFULL = 1 << 0;
 
-// FDEBUG bits
-const FDEBUG_TXSTALL = 1 << 24;
-const FDEBUG_TXOVER = 1 << 16;
-const FDEBUG_RXUNDER = 1 << 8;
-const FDEBUG_RXSTALL = 1 << 0;
-
 // SHIFTCTRL bits
 const SHIFTCTRL_AUTOPUSH = 1 << 16;
 // 표 392: bit 31 = FJOIN_RX, bit 30 = FJOIN_TX
 const SHIFTCTRL_FJOIN_TX = 1 << 30;
 const SHIFTCTRL_FJOIN_RX = 1 << 31;
 const SHIFTCTRL_FJOIN_MASK = (SHIFTCTRL_FJOIN_TX | SHIFTCTRL_FJOIN_RX) >>> 0;
-// FIFO 하나는 4칸이다. FJOIN하면 상대 FIFO의 저장소를 가져와 8칸이 된다(§3.5.3).
-const FIFO_DEPTH = 4;
-const FIFO_JOINED_DEPTH = FIFO_DEPTH * 2;
 const SHIFTCTRL_AUTOPULL = 1 << 17;
 const SHIFTCTRL_IN_SHIFTDIR = 1 << 18; // 1 = shift input shift register to right (data enters from left). 0 = to left
 const SHIFTCTRL_OUT_SHIFTDIR = 1 << 19; // 1 = shift out of output shift register to right. 0 = to left
@@ -156,8 +147,12 @@ export class StateMachine {
   execCtrl = 0x1f << 12;
   shiftCtrl = 0b11 << 18;
   pinCtrl = 0x5 << 26;
-  readonly rxFIFO = new FIFO(FIFO_JOINED_DEPTH);
-  readonly txFIFO = new FIFO(FIFO_JOINED_DEPTH);
+  /** TX·RX FIFO 한 쌍과 DREQ·인터럽트 알림·FDEBUG 기록 */
+  readonly fifos = new PioFifoPair({
+    txRequest: (level) => this.rp2040.dreq.set(this.dreqTx, level),
+    rxRequest: (level) => this.rp2040.dreq.set(this.dreqRx, level),
+    levelsChanged: () => this.pio.interrupts.refresh(),
+  });
 
   outPinValues: number = 0;
   outPinDirection: number = 0;
@@ -192,10 +187,7 @@ export class StateMachine {
     readonly pio: RPPIO,
     readonly index: number,
   ) {
-    this.txFIFO.capacity = FIFO_DEPTH;
-    this.rxFIFO.capacity = FIFO_DEPTH;
-    this.updateDMARx();
-    this.updateDMATx();
+    this.fifos.reset();
   }
 
   /** 상태 머신을 끄고 레지스터·FIFO·멈춤 상태를 생성 직후 값으로 돌린다. */
@@ -219,8 +211,6 @@ export class StateMachine {
     this.execCtrl = 0x1f << 12;
     this.shiftCtrl = 0b11 << 18;
     this.pinCtrl = 0x5 << 26;
-    this.txFIFO.capacity = FIFO_DEPTH;
-    this.rxFIFO.capacity = FIFO_DEPTH;
     this.outPinValues = 0;
     this.outPinDirection = 0;
     // 블록 리셋은 RPPIO가 래치도 0으로 돌린다. 접어 넣지 않고 버린다.
@@ -234,16 +224,7 @@ export class StateMachine {
     this.advanceOnRelease = false;
     this.injecting = false;
     this.stepping = false;
-    this.updateDMARx();
-    this.updateDMATx();
-  }
-
-  private updateDMATx() {
-    this.rp2040.dreq.set(this.dreqTx, !this.txFIFO.full);
-  }
-
-  private updateDMARx() {
-    this.rp2040.dreq.set(this.dreqRx, !this.rxFIFO.empty);
+    this.fifos.reset();
   }
 
   /**
@@ -255,51 +236,30 @@ export class StateMachine {
     if (((oldShiftCtrl ^ this.shiftCtrl) & SHIFTCTRL_FJOIN_MASK) === 0) {
       return;
     }
-    const joinTx = !!(this.shiftCtrl & SHIFTCTRL_FJOIN_TX);
-    const joinRx = !!(this.shiftCtrl & SHIFTCTRL_FJOIN_RX);
-    this.txFIFO.capacity = joinRx ? 0 : joinTx ? FIFO_JOINED_DEPTH : FIFO_DEPTH;
-    this.rxFIFO.capacity = joinTx ? 0 : joinRx ? FIFO_JOINED_DEPTH : FIFO_DEPTH;
-    this.updateDMATx();
-    this.updateDMARx();
+    this.fifos.join(
+      !!(this.shiftCtrl & SHIFTCTRL_FJOIN_TX),
+      !!(this.shiftCtrl & SHIFTCTRL_FJOIN_RX),
+    );
     this.checkWait();
-    this.pio.interrupts.refresh();
   }
 
   writeFIFO(value: number) {
-    if (this.txFIFO.full) {
-      this.pio.fdebug |= FDEBUG_TXOVER << this.index;
-      return;
-    }
-    this.txFIFO.push(value);
-    this.pio.txStall &= ~(FDEBUG_TXSTALL << this.index);
-    this.updateDMATx();
+    this.fifos.write(value);
     this.checkWait();
-    if (this.txFIFO.full) {
-      this.pio.interrupts.refresh();
-    }
   }
 
   readFIFO() {
-    if (this.rxFIFO.empty) {
-      this.pio.fdebug |= FDEBUG_RXUNDER << this.index;
-      return 0;
-    }
-    const result = this.rxFIFO.pull();
-    this.pio.rxStall &= ~(FDEBUG_RXSTALL << this.index);
-    this.updateDMARx();
+    const result = this.fifos.read();
     this.checkWait();
-    if (this.rxFIFO.empty) {
-      this.pio.interrupts.refresh();
-    }
     return result;
   }
 
   get status() {
     const statusN = this.execCtrl & 0xf;
     if (this.execCtrl & EXECCTRL_STATUS_SEL) {
-      return this.rxFIFO.itemCount < statusN ? 0xffffffff : 0;
+      return this.fifos.rxCount < statusN ? 0xffffffff : 0;
     } else {
-      return this.txFIFO.itemCount < statusN ? 0xffffffff : 0;
+      return this.fifos.txCount < statusN ? 0xffffffff : 0;
     }
   }
 
@@ -654,13 +614,7 @@ export class StateMachine {
         }
 
         if (this.shiftCtrl & SHIFTCTRL_AUTOPUSH && this.inputShiftCount >= this.pushThreshold) {
-          if (!this.rxFIFO.full) {
-            this.rxFIFO.push(this.inputShiftReg);
-            this.updateDMARx();
-            this.pio.interrupts.refresh();
-          } else {
-            this.pio.rxStall |= FDEBUG_RXSTALL << this.index;
-            this.pio.fdebug |= this.pio.rxStall;
+          if (!this.fifos.pushRx(this.inputShiftReg, 'block')) {
             this.wait(WaitType.rxFIFO, false, this.inputShiftReg);
           }
           this.inputShiftCount = 0;
@@ -674,13 +628,10 @@ export class StateMachine {
       case 0b011: {
         if (this.shiftCtrl & SHIFTCTRL_AUTOPULL && this.outputShiftCount >= this.pullThreshold) {
           this.outputShiftCount = 0;
-          if (!this.txFIFO.empty) {
-            this.outputShiftReg = this.txFIFO.pull();
-            this.updateDMATx();
-            this.pio.interrupts.refresh();
+          const pulled = this.fifos.pullTx(true);
+          if (pulled !== null) {
+            this.outputShiftReg = pulled;
           } else {
-            this.pio.txStall |= FDEBUG_TXSTALL << this.index;
-            this.pio.fdebug |= this.pio.txStall;
             this.wait(WaitType.Out, false, arg);
           }
         }
@@ -714,17 +665,14 @@ export class StateMachine {
           ) {
             break;
           }
-          if (!this.txFIFO.empty) {
-            this.outputShiftReg = this.txFIFO.pull();
-            this.updateDMATx();
-            this.pio.interrupts.refresh();
+          // non-blocking PULL은 멈추지 않으므로 TXSTALL을 세우지 않는다.
+          // FDEBUG.TXSTALL은 blocking PULL과 autopull OUT의 멈춤만 정의한다.
+          const pulled = this.fifos.pullTx(block);
+          if (pulled !== null) {
+            this.outputShiftReg = pulled;
           } else if (block) {
-            this.pio.txStall |= FDEBUG_TXSTALL << this.index;
-            this.pio.fdebug |= this.pio.txStall;
             this.wait(WaitType.txFIFO, false, 0);
           } else {
-            // non-blocking PULL은 멈추지 않으므로 TXSTALL을 세우지 않는다.
-            // FDEBUG.TXSTALL은 blocking PULL과 autopull OUT의 멈춤만 정의한다.
             this.outputShiftReg = this.x;
           }
           this.outputShiftCount = 0;
@@ -736,18 +684,10 @@ export class StateMachine {
           if (ifFull && this.inputShiftCount < this.pushThreshold) {
             break;
           }
-          if (!this.rxFIFO.full) {
-            this.rxFIFO.push(this.inputShiftReg);
-            this.updateDMARx();
-            this.pio.interrupts.refresh();
-          } else if (block) {
-            this.pio.rxStall |= FDEBUG_RXSTALL << this.index;
-            this.pio.fdebug |= this.pio.rxStall;
+          // non-blocking PUSH는 데이터를 버린 한 번의 사건이다. FDEBUG에만 RXSTALL을 세우고
+          // 멈춤 래치는 두지 않아 write-1-to-clear로 지워진다(§3.4.6.2).
+          if (!this.fifos.pushRx(this.inputShiftReg, block ? 'block' : 'drop') && block) {
             this.wait(WaitType.rxFIFO, false, this.inputShiftReg);
-          } else {
-            // non-blocking PUSH는 데이터를 버린 한 번의 사건이다. FDEBUG에만 RXSTALL을 세우고
-            // 멈춤 래치(rxStall)는 두지 않아 write-1-to-clear로 지워진다(§3.4.6.2).
-            this.pio.fdebug |= FDEBUG_RXSTALL << this.index;
           }
           this.inputShiftReg = 0;
           this.inputShiftCount = 0;
@@ -871,13 +811,15 @@ export class StateMachine {
 
   /** autopull이 켜져 있고 OSR 카운트가 임계값 이상이며 TX FIFO에 데이터가 있으면 OSR을 채운다(§3.5.4.2). */
   private autopullRefill() {
-    if (!this.autopullPending || this.txFIFO.empty) {
+    if (!this.autopullPending) {
       return;
     }
-    this.outputShiftReg = this.txFIFO.pull();
+    const pulled = this.fifos.pullTx(false);
+    if (pulled === null) {
+      return;
+    }
+    this.outputShiftReg = pulled;
     this.outputShiftCount = 0;
-    this.updateDMATx();
-    this.pio.interrupts.refresh();
   }
 
   /** autopull이 켜져 있고 OSR 카운트가 임계값 이상이라 TX FIFO 데이터를 기다린다 */
@@ -1062,10 +1004,10 @@ export class StateMachine {
 
   get fifoStat() {
     const result =
-      (this.txFIFO.empty ? FSTAT_TXEMPTY : 0) |
-      (this.txFIFO.full ? FSTAT_TXFULL : 0) |
-      (this.rxFIFO.empty ? FSTAT_RXEMPTY : 0) |
-      (this.rxFIFO.full ? FSTAT_RXFULL : 0);
+      (this.fifos.txEmpty ? FSTAT_TXEMPTY : 0) |
+      (this.fifos.txFull ? FSTAT_TXFULL : 0) |
+      (this.fifos.rxEmpty ? FSTAT_RXEMPTY : 0) |
+      (this.fifos.rxFull ? FSTAT_RXFULL : 0);
     return result << this.index;
   }
 
@@ -1088,12 +1030,7 @@ export class StateMachine {
     this.waiting = false;
     this.waitType = WaitType.None;
     this.execCtrl &= ~EXECCTRL_EXEC_STALLED;
-    this.clearStallLatches();
-  }
-
-  private clearStallLatches() {
-    this.pio.txStall &= ~(FDEBUG_TXSTALL << this.index);
-    this.pio.rxStall &= ~(FDEBUG_RXSTALL << this.index);
+    this.fifos.releaseStall();
   }
 
   /** CLKDIV를 1/256 사이클 단위로 환산한 값. INT=0은 65536이다(표 390). */
@@ -1124,7 +1061,7 @@ export class StateMachine {
    * 백그라운드 autopull로 채울 데이터가 있으면 다음 틱이다.
    */
   cyclesUntilAction() {
-    const ticks = this.autopullPending && !this.txFIFO.empty ? 1 : this.delayCounter + 1;
+    const ticks = this.autopullPending && !this.fifos.txEmpty ? 1 : this.delayCounter + 1;
     return Math.max(1, Math.ceil((ticks * this.divisor - this.dividerAcc) / 256));
   }
 
@@ -1158,36 +1095,31 @@ export class StateMachine {
       }
 
       case WaitType.rxFIFO: {
-        if (!this.rxFIFO.full) {
-          this.rxFIFO.push(this.waitIndex);
+        if (this.fifos.pushRx(this.waitIndex, 'none')) {
           this.waiting = false;
-          this.updateDMARx();
-          this.pio.interrupts.refresh();
         }
         break;
       }
 
       case WaitType.txFIFO: {
-        if (!this.txFIFO.empty) {
-          this.outputShiftReg = this.txFIFO.pull();
+        const pulled = this.fifos.pullTx(false);
+        if (pulled !== null) {
+          this.outputShiftReg = pulled;
           this.waiting = false;
-          this.updateDMATx();
-          this.pio.interrupts.refresh();
         }
         break;
       }
 
       case WaitType.Out: {
-        if (!this.txFIFO.empty) {
-          this.outputShiftReg = this.txFIFO.pull();
+        const pulled = this.fifos.pullTx(false);
+        if (pulled !== null) {
+          this.outputShiftReg = pulled;
           // OUT PC만 updatePC를 내린다. 멈춤 동안 내려 둔 값은 바로 되돌린다
           this.updatePC = true;
           this.outInstruction(this.waitIndex);
           pcWritten = !this.updatePC;
           this.updatePC = false;
           this.waiting = false;
-          this.updateDMATx();
-          this.pio.interrupts.refresh();
         }
         break;
       }
@@ -1203,7 +1135,7 @@ export class StateMachine {
       // 멈춘 명령은 다음 사이클에도 실행 중이므로 다음 틱을 그 명령의 마지막 사이클로 쓴다(§3.2.4).
       const externalRelease = this.stepping || this.injecting || execStalled ? 0 : 1;
       // FJOIN 변경처럼 CPU의 FIFO 접근 없이 멈춤이 풀린 경우에도 래치를 남기지 않는다
-      this.clearStallLatches();
+      this.fifos.releaseStall();
       if (this.execValid && execStalled) {
         // SMx_INSTR로 주입한 OUT EXEC가 풀렸다. 주입한 명령은 분주기와 delay를 무시하므로 대상 명령도 바로 실행한다(§3.5.7).
         // PC는 주입한 명령이 진행시키지 않는다. 대상 명령이 멈추면 EXEC_STALLED를 다시 켠다.
@@ -1237,9 +1169,6 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     new StateMachine(this.rp2040, this, 3),
   ];
 
-  fdebug = 0;
-  txStall = 0;
-  rxStall = 0;
   inputSyncBypass = 0;
   irq = 0;
   pinValues = 0;
@@ -1280,9 +1209,6 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     for (const machine of this.machines) {
       machine.reset();
     }
-    this.fdebug = 0;
-    this.txStall = 0;
-    this.rxStall = 0;
     this.inputSyncBypass = 0;
     this.irq = 0;
     this.pinValues = 0;
@@ -1331,15 +1257,24 @@ export class RPPIO extends BasePeripheral implements Peripheral {
   private get fifoAndIrqFlags() {
     return (
       ((this.irq & 0xf) << 8) |
-      (!this.machines[3].txFIFO.full ? 0x80 : 0) |
-      (!this.machines[2].txFIFO.full ? 0x40 : 0) |
-      (!this.machines[1].txFIFO.full ? 0x20 : 0) |
-      (!this.machines[0].txFIFO.full ? 0x10 : 0) |
-      (!this.machines[3].rxFIFO.empty ? 0x08 : 0) |
-      (!this.machines[2].rxFIFO.empty ? 0x04 : 0) |
-      (!this.machines[1].rxFIFO.empty ? 0x02 : 0) |
-      (!this.machines[0].rxFIFO.empty ? 0x01 : 0)
+      (!this.machines[3].fifos.txFull ? 0x80 : 0) |
+      (!this.machines[2].fifos.txFull ? 0x40 : 0) |
+      (!this.machines[1].fifos.txFull ? 0x20 : 0) |
+      (!this.machines[0].fifos.txFull ? 0x10 : 0) |
+      (!this.machines[3].fifos.rxEmpty ? 0x08 : 0) |
+      (!this.machines[2].fifos.rxEmpty ? 0x04 : 0) |
+      (!this.machines[1].fifos.rxEmpty ? 0x02 : 0) |
+      (!this.machines[0].fifos.rxEmpty ? 0x01 : 0)
     );
+  }
+
+  /** FDEBUG 값. 상태 머신마다 FIFO 쌍이 자기 몫을 기록한다. */
+  private get fdebug() {
+    let result = 0;
+    for (const machine of this.machines) {
+      result |= machine.fifos.fdebug << machine.index;
+    }
+    return result >>> 0;
   }
 
   protected peekUint32(offset: number) {
@@ -1387,14 +1322,14 @@ export class RPPIO extends BasePeripheral implements Peripheral {
         return this.fdebug;
       case FLEVEL:
         return (
-          (this.machines[0].txFIFO.itemCount & 0xf) |
-          ((this.machines[0].rxFIFO.itemCount & 0xf) << 4) |
-          ((this.machines[1].txFIFO.itemCount & 0xf) << 8) |
-          ((this.machines[1].rxFIFO.itemCount & 0xf) << 12) |
-          ((this.machines[2].txFIFO.itemCount & 0xf) << 16) |
-          ((this.machines[2].rxFIFO.itemCount & 0xf) << 20) |
-          ((this.machines[3].txFIFO.itemCount & 0xf) << 24) |
-          ((this.machines[3].rxFIFO.itemCount & 0xf) << 28)
+          (this.machines[0].fifos.txCount & 0xf) |
+          ((this.machines[0].fifos.rxCount & 0xf) << 4) |
+          ((this.machines[1].fifos.txCount & 0xf) << 8) |
+          ((this.machines[1].fifos.rxCount & 0xf) << 12) |
+          ((this.machines[2].fifos.txCount & 0xf) << 16) |
+          ((this.machines[2].fifos.rxCount & 0xf) << 20) |
+          ((this.machines[3].fifos.txCount & 0xf) << 24) |
+          ((this.machines[3].fifos.rxCount & 0xf) << 28)
         );
 
       case RXF0:
@@ -1466,8 +1401,9 @@ export class RPPIO extends BasePeripheral implements Peripheral {
         break;
       }
       case FDEBUG:
-        this.fdebug &= ~this.rawWriteValue;
-        this.fdebug |= this.txStall | this.rxStall;
+        for (const machine of this.machines) {
+          machine.fifos.clearFdebug(this.rawWriteValue >>> machine.index);
+        }
         break;
       case TXF0:
         this.machines[0].writeFIFO(value);
