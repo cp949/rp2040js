@@ -745,3 +745,40 @@ describe('RPUSBController: 호스트 모드 컨트롤 IN 데이터 경로', () =
     expect(first.bufCtrl & BUF_FULL).toBe(BUF_FULL);
   });
 });
+
+describe('RPUSBController: 비트 31이 서도 부호 없는 값으로 읽는다', () => {
+  const SIE_CTRL = USBCTRL_REGS + 0x4c;
+  const EP_ABORT = USBCTRL_REGS + 0x60;
+  const EP_ABORT_DONE = USBCTRL_REGS + 0x64;
+  const DPRAM = 0x50100000;
+  const SIM_TIMING = 1 << 31;
+
+  it('MAIN_CTRL.SIM_TIMING을 쓰면 부호 없이 읽는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(MAIN_CTRL, SIM_TIMING);
+    expect(rp2040.readUint32(MAIN_CTRL)).toBe(0x80000000);
+  });
+
+  it('SIE_CTRL의 bit 31을 쓰면 부호 없이 읽는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(SIE_CTRL, 0x80000000);
+    expect(rp2040.readUint32(SIE_CTRL)).toBe(0x80000000);
+  });
+
+  it('EP_ABORT의 bit 31을 쓰면 EP_ABORT_DONE이 부호 없이 읽는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.writeUint32(EP_ABORT, 0x80000000);
+    expect(rp2040.readUint32(EP_ABORT)).toBe(0x80000000);
+    expect(rp2040.readUint32(EP_ABORT_DONE)).toBe(0x80000000);
+  });
+
+  it('엔드포인트 15 OUT 버퍼가 끝나면 BUFF_STATUS의 bit 31을 부호 없이 읽는다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.usbCtrl.onEndpointRead = () => {};
+    rp2040.writeUint32(DPRAM + 0x08 + 8 * 14 + 4, (1 << 31) | (1 << 29) | (2 << 26) | 0x180);
+    rp2040.writeUint32(DPRAM + 0x80 + 8 * 15 + 4, (1 << 10) | 8);
+    rp2040.usbCtrl.endpointReadDone(15, new Uint8Array([1]));
+    (rp2040.clock as MockClock).advance(10);
+    expect(rp2040.readUint32(BUFF_STATUS)).toBe(0x80000000);
+  });
+});

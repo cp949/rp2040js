@@ -410,13 +410,13 @@ export class RPUSBController extends BasePeripheral {
       case ADDR_ENDP:
         return this.hostMode ? this.devAddrCtrl : this.addrEndp;
       case MAIN_CTRL:
-        return this.mainCtrl;
+        return this.mainCtrl >>> 0;
       case SOF_WR:
         return 0; // Write-only
       case SOF_RD:
         return this.sofFrameNumber & 0x7ff;
       case SIE_CTRL:
-        return this.sieCtrl;
+        return this.sieCtrl >>> 0;
       case SIE_STATUS:
         // In host mode, reading SIE_STATUS acknowledges the connection event
         // Clear HOST_CONN_DIS interrupt once firmware reads the status
@@ -427,13 +427,13 @@ export class RPUSBController extends BasePeripheral {
       case INT_EP_CTRL:
         return this.intEpCtrl;
       case BUFF_STATUS:
-        return this.buffStatus;
+        return this.buffStatus >>> 0;
       case BUFF_CPU_SHOULD_HANDLE:
         return this.buffCpuShouldHandle >>> 0;
       case EP_ABORT:
-        return this.epAbort;
+        return this.epAbort >>> 0;
       case EP_ABORT_DONE:
-        return this.epAbortDone;
+        return this.epAbortDone >>> 0;
       case EP_STALL_ARM:
         return this.epStallArm;
       case NAK_POLL:
