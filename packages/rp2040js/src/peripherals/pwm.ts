@@ -149,11 +149,15 @@ class PWMChannel {
         this.lastBValue = this.gpioBValue;
         this.timer.mode = value & CSR_PH_CORRECT ? TimerMode.ZigZag : TimerMode.Increment;
         // 끼워 넣거나 지운 펄스는 같은 쓰기로 바뀐 모드(PH_CORRECT, DIVMODE)에서 센다
+        // §4.5.2.8(504쪽): PH_ADV는 DIV_INT > 1 또는 DIV_FRAC > 0이어야 하고, PH_RET은 카운트 enable이
+        // 계속 낮으면(B 게이트에서 B가 낮음) 거꾸로 세지 않는다. 조건이 안 맞는 쓰기는 무시한다.
+        // 가정: 무시한 쓰기도 비트를 지운다. 원문은 펄스를 끼운 뒤에 0으로 돌아온다고 적어, 그대로면
+        // 이 비트를 기다리는 pwm_advance_count()가 끝나지 않는다.
         if (value & CSR_EN) {
-          if (value & CSR_PH_ADV) {
+          if (value & CSR_PH_ADV && this.timer.prescaler > 1) {
             this.advanceCounter(1);
           }
-          if (value & CSR_PH_RET) {
+          if (value & CSR_PH_RET && !(this.divMode === PWMDivMode.BGated && !this.gpioBValue)) {
             this.advanceCounter(-1);
           }
         }

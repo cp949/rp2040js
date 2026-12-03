@@ -47,6 +47,7 @@ describe('RPPWM', () => {
   describe('PH_ADV / PH_RET', () => {
     it('should advance the counter by 1 when setting the PH_ADV bit', () => {
       const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(CH0_DIV, 2 << 4); // PH_ADV는 DIV가 1보다 클 때만 동작한다(§4.5.2.8)
       rp2040.writeUint32(CH0_CSR, CSR_EN);
       rp2040.writeUint32(CH0_CTR, 10);
       // pwm_advance_count() sets the bit through the atomic set alias
@@ -60,6 +61,39 @@ describe('RPPWM', () => {
       rp2040.writeUint32(CH0_CTR, 10);
       rp2040.writeUint32(CH0_CSR | ATOMIC_SET, CSR_PH_RET);
       expect(rp2040.readUint32(CH0_CTR)).toEqual(9);
+    });
+
+    // §4.5.2.8(504쪽): 카운터는 사이클당 한 번보다 빨리 셀 수 없으므로 PH_ADV는 DIV_INT > 1 또는 DIV_FRAC > 0이어야 한다.
+    it('DIV가 1이면 PH_ADV는 카운터를 바꾸지 않고 비트는 0으로 읽힌다', () => {
+      const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(CH0_CSR, CSR_EN);
+      rp2040.writeUint32(CH0_CTR, 10);
+      rp2040.writeUint32(CH0_CSR | ATOMIC_SET, CSR_PH_ADV);
+      expect(rp2040.readUint32(CH0_CTR)).toEqual(10);
+      expect(rp2040.readUint32(CH0_CSR) & CSR_PH_ADV).toEqual(0);
+    });
+
+    it.each([
+      ['DIV_INT가 2', 2 << 4],
+      ['DIV_INT가 1이고 DIV_FRAC가 0이 아님', (1 << 4) | 1],
+      ['DIV_INT가 0(256)', 0],
+    ])('%s이면 PH_ADV가 카운터를 한 칸 올린다', (_name, div) => {
+      const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(CH0_DIV, div);
+      rp2040.writeUint32(CH0_CSR, CSR_EN);
+      rp2040.writeUint32(CH0_CTR, 10);
+      rp2040.writeUint32(CH0_CSR | ATOMIC_SET, CSR_PH_ADV);
+      expect(rp2040.readUint32(CH0_CTR)).toEqual(11);
+    });
+
+    // §4.5.2.8: 카운트 enable이 계속 낮으면 PH_RET으로 거꾸로 세지 않는다. B 게이트에서 B가 낮은 경우다.
+    it('B 게이트 모드에서 B 입력이 낮으면 PH_RET은 카운터를 바꾸지 않는다', () => {
+      const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(CH0_CSR, (1 << 4) | CSR_EN); // DIVMODE=1(B 게이트)
+      rp2040.writeUint32(CH0_CTR, 10);
+      rp2040.writeUint32(CH0_CSR | ATOMIC_SET, CSR_PH_RET);
+      expect(rp2040.readUint32(CH0_CTR)).toEqual(10);
+      expect(rp2040.readUint32(CH0_CSR) & CSR_PH_RET).toEqual(0);
     });
 
     it('should self-clear the PH_ADV and PH_RET bits', () => {
@@ -87,6 +121,7 @@ describe('RPPWM', () => {
 
     it('should apply the advance when EN and PH_ADV are set in the same write', () => {
       const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(CH0_DIV, 2 << 4);
       rp2040.writeUint32(CH0_CSR, CSR_EN);
       rp2040.writeUint32(CH0_CTR, 10);
       rp2040.writeUint32(CH0_CSR, 0);
@@ -105,12 +140,13 @@ describe('RPPWM', () => {
     it('should bring the wrap interrupt forward by one cycle when advancing', () => {
       const clock = new MockClock();
       const rp2040 = new RP2040(clock);
+      rp2040.writeUint32(CH0_DIV, 2 << 4);
       rp2040.writeUint32(CH0_TOP, 999);
       rp2040.writeUint32(CH0_CSR, CSR_EN);
       rp2040.writeUint32(CH0_CTR, 0);
       rp2040.writeUint32(CH0_CSR | ATOMIC_SET, CSR_PH_ADV);
-      // 1000 cycles at 125MHz is 8000ns, so the advance should pull the wrap in to 7992ns
-      clock.tick(7991);
+      // DIV 2에서 1000칸은 16000ns다. 한 칸(16ns)을 당기면 wrap은 15984ns에 난다
+      clock.tick(15983);
       expect(rp2040.readUint32(PWM_INTR) & 1).toEqual(0);
       clock.tick(1);
       expect(rp2040.readUint32(PWM_INTR) & 1).toEqual(1);
@@ -120,6 +156,7 @@ describe('RPPWM', () => {
     // 카운터가 wrap하면 일반 카운트와 같이 인터럽트 요청이 난다(§4.5.2.7).
     it('일반 모드에서 카운터가 TOP일 때 PH_ADV를 쓰면 같은 쓰기에서 wrap 인터럽트가 난다', () => {
       const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(CH0_DIV, 2 << 4);
       rp2040.writeUint32(CH0_TOP, 999);
       rp2040.writeUint32(CH0_CSR, CSR_EN);
       rp2040.writeUint32(CH0_CTR, 999);
@@ -132,10 +169,11 @@ describe('RPPWM', () => {
     it('phase-correct에서 카운터가 내려온 끝일 때 PH_ADV를 쓰면 같은 쓰기에서 wrap 인터럽트가 난다', () => {
       const clock = new MockClock();
       const rp2040 = new RP2040(clock);
+      rp2040.writeUint32(CH0_DIV, 2 << 4);
       rp2040.writeUint32(CH0_TOP, 3);
       rp2040.writeUint32(CH0_CSR, CSR_EN | CSR_PH_CORRECT);
-      // 주기는 8사이클이다. 7사이클째가 내려온 끝(카운터 0)이고 8사이클째에 0으로 돌아온다.
-      clock.tick(7 * 8);
+      // 주기는 8칸이다. 7칸째가 내려온 끝(카운터 0)이고 8칸째에 0으로 돌아온다. DIV 2에서 한 칸은 16ns다.
+      clock.tick(7 * 16);
       expect(rp2040.readUint32(CH0_CTR)).toEqual(0);
       expect(rp2040.readUint32(PWM_INTR) & 1).toEqual(0);
       rp2040.writeUint32(CH0_CSR | ATOMIC_SET, CSR_PH_ADV);
@@ -178,6 +216,7 @@ describe('RPPWM', () => {
     it('PH_CORRECT와 PH_ADV를 같이 쓰면 바뀐 모드로 센다', () => {
       // 일반 모드에서 TOP이면 PH_ADV가 wrap을 낸다. phase-correct에서는 TOP에서 방향만 바뀐다.
       const rp2040 = new RP2040(new MockClock());
+      rp2040.writeUint32(CH0_DIV, 2 << 4);
       rp2040.writeUint32(CH0_TOP, 9);
       rp2040.writeUint32(CH0_CSR, CSR_EN);
       rp2040.writeUint32(CH0_CTR, 9);
@@ -395,7 +434,8 @@ describe('RPPWM', () => {
       it('내려가는 중 PH_ADV는 카운터를 한 칸 더 내린다', () => {
         // 데이터시트 §4.5.2.8: PH_ADV는 카운트 enable 펄스를 하나 끼워 넣는다.
         const { rp2040, run } = setupChannel0(CSR_PH_CORRECT);
-        run(1500);
+        rp2040.writeUint32(CH0_DIV, 2 << 4); // PH_ADV는 DIV가 1보다 클 때만 동작한다. 한 칸은 2사이클이다.
+        run(3000);
         rp2040.writeUint32(CH0_CSR, CSR_PH_CORRECT | CSR_EN | CSR_PH_ADV);
         expect(rp2040.readUint32(CH0_CTR)).toBe(500);
       });
