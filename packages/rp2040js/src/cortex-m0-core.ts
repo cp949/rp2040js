@@ -597,7 +597,8 @@ export class CortexM0Core {
         return this.APSR;
 
       case SYSM_XPSR:
-        return this.xPSR;
+        // 해석: ARMv6-M에서 MRS로 읽는 EPSR 비트(T, 비트 24)는 0이다. 예외 스택에 쓰는 xPSR은 T=1을 유지한다.
+        return (this.xPSR & ~(1 << 24)) >>> 0;
 
       case SYSM_IPSR:
         return this.IPSR;
@@ -899,8 +900,10 @@ export class CortexM0Core {
     // BLX
     else if (opcode >> 7 === 0b010001111 && (opcode & 0x7) === 0) {
       const Rm = (opcode >> 3) & 0xf;
+      // ARMv6-M 의사코드(원문은 로컬에 없다): target = R[m]을 먼저 읽고 LR을 쓴다. BLX LR이 새 LR로 점프하면 안 된다.
+      const target = this.registers[Rm];
       this.LR = this.PC | 0x1;
-      this.PC = this.registers[Rm] & ~1;
+      this.PC = target & ~1;
       deltaCycles++;
       this.blTaken(this, true);
     }

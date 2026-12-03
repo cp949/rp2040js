@@ -516,6 +516,17 @@ describe('Cortex-M0+ Instruction Set', () => {
     expect(registers.lr).toEqual(0x20000003);
   });
 
+  // 해석: ARMv6-M BLX(register)는 target = R[m]을 먼저 읽고 LR을 쓴다. 의사코드는 ARM 원문이 로컬에 없어 기억에 따른다.
+  it('`blx lr`는 LR을 쓰기 전의 값으로 점프한다', async () => {
+    await cpu.setPC(0x20000000);
+    await cpu.setRegisters({ lr: 0x20000101 });
+    await cpu.writeUint32(0x20000000, opcodeBLX(lr));
+    await cpu.singleStep();
+    const registers = await cpu.readRegisters();
+    expect(registers.pc).toEqual(0x20000100);
+    expect(registers.lr).toEqual(0x20000003);
+  });
+
   it('should execute a `b.n .-20` instruction', async () => {
     await cpu.setPC(0x20000000 + 9 * 2);
     await cpu.writeUint16(0x20000000 + 9 * 2, opcodeBT2(0xfec));
@@ -857,6 +868,17 @@ describe('Cortex-M0+ Instruction Set', () => {
     await cpu.singleStep();
     const registers = await cpu.readRegisters();
     expect(registers.r0).toEqual(0);
+    expect(registers.pc).toEqual(0x20000004);
+  });
+
+  // 해석: ARMv6-M에서 MRS로 읽는 xPSR의 EPSR 비트(T, 비트 24)는 0이다. 예외 진입의 스택에 쓰는 xPSR은 T=1이다.
+  it('`mrs r0, xpsr`는 T 비트를 0으로 읽는다', async () => {
+    await cpu.setPC(0x20000000);
+    await cpu.writeUint32(0x20000000, opcodeMRS(r0, 3)); // 3 == xpsr
+    await cpu.setRegisters({ r0: 55, N: true, Z: false, C: false, V: false });
+    await cpu.singleStep();
+    const registers = await cpu.readRegisters();
+    expect(registers.r0).toEqual(0x80000000);
     expect(registers.pc).toEqual(0x20000004);
   });
 
