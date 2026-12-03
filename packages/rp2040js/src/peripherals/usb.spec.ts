@@ -651,3 +651,97 @@ describe('RPUSBController: 호스트 모드 SIE_CTRL의 SC 비트', () => {
     expect(sieCtrl(rp2040) & SIE_CTRL_START_TRANS).toBe(0);
   });
 });
+
+// 호스트 모드의 컨트롤 IN 데이터 경로(§4.1.2.7). DPRAM의 SETUP 패킷과 EPX 버퍼를 통해 장치와 오간다.
+// 장치 응답이 한 패킷보다 길면 호스트가 IN을 여러 번 보내 나눠 받는다.
+describe('RPUSBController: 호스트 모드 컨트롤 IN 데이터 경로', () => {
+  const DPRAM = 0x50100000;
+  const SIE_CTRL = USBCTRL_REGS + 0x4c;
+  const SIE_CTRL_START_TRANS = 1 << 0;
+  const SIE_CTRL_SEND_SETUP = 1 << 1;
+  const SIE_CTRL_RECEIVE_DATA = 1 << 3;
+  const TRANSACTION_NS = 5_000;
+  const HOST_SETUP_PACKET = 0x00;
+  const HOST_EPX_BUF_CTRL = 0x80;
+  const HOST_EPX_DATA = 0x180;
+  const BUF_FULL = 1 << 15;
+  const BUF_DATA1_PID = 1 << 13;
+  const BUF_AVAILABLE = 1 << 10;
+  const BUF_LEN_MASK = 0x3ff;
+
+  // GET_DESCRIPTOR(구성) 요청. wLength는 100바이트다.
+  const GET_DESCRIPTOR_SETUP = [0x80, 0x06, 0x00, 0x02, 0x00, 0x00, 100, 0x00];
+
+  function hostWithControlDevice(response: Uint8Array) {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    rp2040.writeUint32(MAIN_CTRL, MAIN_CTRL_CONTROLLER_EN | MAIN_CTRL_HOST_NDEVICE);
+    const received = { setup: [] as number[][], dataIn: 0 };
+    rp2040.usbCtrl.connectDevice({
+      ...nakDevice(),
+      handleSetupPacket: (setup) => {
+        received.setup.push(Array.from(setup));
+        return { status: 'ack', data: response };
+      },
+      handleDataIn: () => {
+        received.dataIn++;
+        return { status: 'nak' };
+      },
+    });
+    return { clock, rp2040, received };
+  }
+
+  function sendSetup(rp2040: RP2040, clock: MockClock, setup: number[]) {
+    const view = new DataView(new Uint8Array(setup).buffer);
+    rp2040.writeUint32(DPRAM + HOST_SETUP_PACKET, view.getUint32(0, true));
+    rp2040.writeUint32(DPRAM + HOST_SETUP_PACKET + 4, view.getUint32(4, true));
+    rp2040.writeUint32(SIE_CTRL, SIE_CTRL_SEND_SETUP | SIE_CTRL_START_TRANS);
+    clock.advance(TRANSACTION_NS / 1000);
+  }
+
+  // 요청 길이 length로 컨트롤 IN을 한 번 보내고 EPX 버퍼가 돌려준 제어값과 데이터를 읽는다.
+  function receiveIn(rp2040: RP2040, clock: MockClock, length: number) {
+    rp2040.writeUint32(DPRAM + HOST_EPX_BUF_CTRL, BUF_AVAILABLE | length);
+    rp2040.writeUint32(SIE_CTRL, SIE_CTRL_RECEIVE_DATA | SIE_CTRL_START_TRANS);
+    clock.advance(TRANSACTION_NS / 1000);
+    const bufCtrl = rp2040.readUint32(DPRAM + HOST_EPX_BUF_CTRL);
+    const receivedLength = bufCtrl & BUF_LEN_MASK;
+    const data = Array.from(rp2040.usbDPRAM.slice(HOST_EPX_DATA, HOST_EPX_DATA + receivedLength));
+    return { bufCtrl, data };
+  }
+
+  const sequence = (from: number, to: number) =>
+    Array.from({ length: to - from }, (_, i) => from + i);
+
+  it('SETUP을 보내면 DPRAM의 8바이트를 장치에 그대로 전달한다', () => {
+    const { clock, rp2040, received } = hostWithControlDevice(new Uint8Array(0));
+    sendSetup(rp2040, clock, GET_DESCRIPTOR_SETUP);
+    expect(received.setup).toEqual([GET_DESCRIPTOR_SETUP]);
+  });
+
+  it('응답이 요청 길이보다 길면 요청 길이만 돌려주고 나머지를 다음 IN에 돌려준다', () => {
+    const { clock, rp2040 } = hostWithControlDevice(Uint8Array.from(sequence(0, 100)));
+    sendSetup(rp2040, clock, GET_DESCRIPTOR_SETUP);
+    expect(receiveIn(rp2040, clock, 64).data).toEqual(sequence(0, 64));
+    expect(receiveIn(rp2040, clock, 64).data).toEqual(sequence(64, 100));
+  });
+
+  it('응답이 요청 길이 이하면 한 번에 돌려주고 다음 IN은 장치의 IN 처리기로 넘어간다', () => {
+    const { clock, rp2040, received } = hostWithControlDevice(Uint8Array.from(sequence(0, 18)));
+    sendSetup(rp2040, clock, GET_DESCRIPTOR_SETUP);
+    expect(receiveIn(rp2040, clock, 64).data).toEqual(sequence(0, 18));
+    expect(received.dataIn).toBe(0);
+    receiveIn(rp2040, clock, 64);
+    expect(received.dataIn).toBe(1);
+  });
+
+  it('컨트롤 IN 데이터 패킷은 DATA1부터 시작해 IN마다 PID가 바뀐다', () => {
+    const { clock, rp2040 } = hostWithControlDevice(Uint8Array.from(sequence(0, 100)));
+    sendSetup(rp2040, clock, GET_DESCRIPTOR_SETUP);
+    const first = receiveIn(rp2040, clock, 64);
+    const second = receiveIn(rp2040, clock, 64);
+    expect(first.bufCtrl & BUF_DATA1_PID).toBe(BUF_DATA1_PID);
+    expect(second.bufCtrl & BUF_DATA1_PID).toBe(0);
+    expect(first.bufCtrl & BUF_FULL).toBe(BUF_FULL);
+  });
+});

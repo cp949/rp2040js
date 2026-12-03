@@ -876,19 +876,19 @@ export class RPUSBController extends BasePeripheral {
       this.debug('Control OUT status phase (ZLP)');
     } else if (epNum === 0 && this.pendingSetupResponse) {
       // Control IN - return pending setup response
-      result = { status: 'ack', data: this.pendingSetupResponse };
+      const pending = this.pendingSetupResponse;
 
       // Get requested length from buffer control
       const bufCtrl = this.rp2040.usbDPRAMView.getUint32(HOST_EPX_BUF_CTRL, true);
       const maxLen = bufCtrl & USB_BUF_CTRL_LEN_MASK;
 
-      // Trim data to requested length
-      if (result.data && result.data.length > maxLen) {
-        result.data = result.data.slice(0, maxLen);
-      }
-
-      // Clear pending response if all data sent
-      if (!result.data || result.data.length <= maxLen) {
+      // 요청 길이를 넘는 응답은 잘라 보내고 나머지를 다음 IN에 남긴다.
+      // 다 보냈으면 대기 응답을 비워 다음 IN이 장치의 IN 처리기로 가게 한다.
+      if (pending.length > maxLen) {
+        result = { status: 'ack', data: pending.slice(0, maxLen) };
+        this.pendingSetupResponse = pending.slice(maxLen);
+      } else {
+        result = { status: 'ack', data: pending };
         this.pendingSetupResponse = null;
       }
     } else {
