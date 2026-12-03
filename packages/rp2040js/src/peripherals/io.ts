@@ -125,7 +125,8 @@ export class RPIO extends BasePeripheral implements Peripheral {
       result <<= 4;
       result |= nibble(pin);
     }
-    return result;
+    // 핀 7의 니블이 bit 31까지 올라와 부호 있는 정수가 되므로 부호 없는 값으로 돌려준다
+    return result >>> 0;
   }
 
   readUint32(offset: number) {
