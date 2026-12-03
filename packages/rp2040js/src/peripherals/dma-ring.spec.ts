@@ -20,6 +20,8 @@ const READ_ADDR = 0x00;
 const WRITE_ADDR = 0x04;
 const TRANS_COUNT = 0x08;
 const CTRL_TRIG = 0x0c;
+/** CH0_CTRL_TRIG의 BUSY 비트(비트 24) */
+const CTRL_BUSY = 1 << 24;
 
 const SRC = 0x20001000;
 const DST = 0x20003000;
@@ -62,6 +64,9 @@ function run(cpu: RP2040, clock: MockClock, t: Transfer) {
       (sizeCode << DATA_SIZE_SHIFT),
   );
   clock.advance(100);
+  // 시계를 충분히 진행했는지 확인한다. 전송이 남았으면 이후 단언이 잘못된 이유로 실패한다.
+  expect(cpu.readUint32(DMA_BASE + CTRL_TRIG) & CTRL_BUSY).toBe(0);
+  expect(cpu.readUint32(DMA_BASE + TRANS_COUNT)).toBe(0);
 }
 
 function setup() {
