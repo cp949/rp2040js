@@ -2,12 +2,14 @@
 
 `RPPIO`(`packages/rp2040js/src/peripherals/pio.ts`)는 가상 시계의 알람으로 상태 머신을 진행한다. 호스트 타이머는 쓰지 않는다.
 
+시간 환산과 알람은 `PioCycleDriver`, 상태 머신별 분주기는 `PioClockDivider`(둘 다 `peripherals/pio-cycle-driver.ts`)가 맡는다. `RPPIO`는 레지스터 쓰기 앞뒤에 `advance()`·`schedule()`을 부르고 clk_sys 변경을 `frequencyChanged()`로 넘긴다.
+
 ## 사이클 모델
 
 | 요소             | 동작                                                                                                                      |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| clk_sys 사이클   | `RPPIO.syncedCycles`는 `baseNanos` 이후 반영한 사이클 수다. 길이는 `rp2040.clocks.frequency('sys')`다.                    |
-| 분주기           | 상태 머신마다 `dividerAcc`를 둔다. 사이클마다 256을 더하고 `divisor`(INT×256+FRAC)에 닿으면 빼며 틱을 낸다.               |
+| clk_sys 사이클   | `PioCycleDriver`의 `syncedCycles`는 `baseNanos` 이후 반영한 사이클 수다. 길이는 `rp2040.clocks.frequency('sys')`다.       |
+| 분주기           | 상태 머신마다 `PioClockDivider`가 누산값을 둔다. 사이클마다 256을 더하고 `divisor`(INT×256+FRAC)에 닿으면 빼며 틱을 낸다. |
 | 상태 머신 사이클 | 틱마다 `StateMachine.step()`을 한 번 실행한다. 꺼진 상태 머신도 분주기는 돈다.                                            |
 | 알람             | 켜진 상태 머신 중 가장 이른 동작까지 한 번만 건다. delay 중인 머신은 남은 delay만큼 건너뛰고, 멈춘 머신은 매 틱 확인한다. |
 
@@ -54,4 +56,5 @@ ISR·OSR·두 카운트와 IN·OUT·PUSH·PULL·autopush·autopull 규칙은 `Pi
 
 - 명령 사이클 규칙은 `pio.step()`으로 사이클 하나씩 진행해 확인한다.
 - `peripherals/pio-shifter.spec.ts`는 `PioShifter`의 IN·OUT 방향, 카운트 포화, 임계값 경계, PUSH·PULL no-op 조건, 백그라운드 autopull을 칩 없이 확인한다.
+- `peripherals/pio-cycle-driver.spec.ts`는 가짜 시계와 가짜 상태 머신으로 분주기, 사이클 환산, 부동소수점 오차 흡수, 알람이 겨냥한 사이클까지의 진행, 주파수 변경 때 기준 다시 잡기, 시계 건너뛰기를 확인한다.
 - 분주기는 `SimulationClock.tick()`으로 사이클을 진행해 확인한다. 테스트 드라이버는 `advanceClock()`을 쓴다.

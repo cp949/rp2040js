@@ -4,6 +4,7 @@ import { bitReverse } from '../utils/bit.js';
 import { DREQChannel } from './dma.js';
 import { InterruptRegisters, standardGroup } from './interrupt-registers.js';
 import { BasePeripheral, Peripheral } from './peripheral.js';
+import { PioClockDivider, PioCycleDriver } from './pio-cycle-driver.js';
 import { PioFifoPair } from './pio-fifo.js';
 import { PioShifter } from './pio-shifter.js';
 
@@ -122,10 +123,8 @@ export class StateMachine {
   execValid = false;
   updatePC = true;
 
-  clockDivInt: number = 1;
-  clockDivFrac: number = 0;
-  /** 분주기 누산값. 단위는 CLKDIV.FRAC과 같은 1/256 clk_sys 사이클이다. */
-  private dividerAcc = 0;
+  /** CLKDIV와 분주기 누산값 */
+  readonly divider = new PioClockDivider();
   execCtrl = 0x1f << 12;
   shiftCtrl = 0b11 << 18;
   pinCtrl = 0x5 << 26;
@@ -217,9 +216,8 @@ export class StateMachine {
     this.execOpcode = 0;
     this.execValid = false;
     this.updatePC = true;
-    this.clockDivInt = 1;
-    this.clockDivFrac = 0;
-    this.dividerAcc = 0;
+    this.divider.write(1 << 16);
+    this.divider.restart();
     this.execCtrl = 0x1f << 12;
     this.shiftCtrl = 0b11 << 18;
     this.pinCtrl = 0x5 << 26;
@@ -832,7 +830,7 @@ export class StateMachine {
   readUint32(offset: number) {
     switch (offset + SM0_CLKDIV) {
       case SM0_CLKDIV:
-        return (this.clockDivInt << 16) | (this.clockDivFrac << 8);
+        return this.divider.read();
       case SM0_EXECCTRL:
         return this.execCtrl;
       case SM0_SHIFTCTRL:
@@ -851,10 +849,7 @@ export class StateMachine {
   writeUint32(offset: number, value: number) {
     switch (offset + SM0_CLKDIV) {
       case SM0_CLKDIV:
-        this.clockDivFrac = (value >>> 8) & 0xff;
-        this.clockDivInt = value >>> 16;
-        // 분주기는 멈추지 않고 이어서 돈다. 누산값이 새 분주비를 넘으면 다음 사이클에 한 번 낸다.
-        this.dividerAcc = Math.min(this.dividerAcc, this.divisor - 1);
+        this.divider.write(value);
         break;
       case SM0_EXECCTRL:
         // 비트 6:5는 예약이고 EXEC_STALLED[31]은 RO다(표 391).
@@ -932,28 +927,6 @@ export class StateMachine {
     this.fifos.releaseStall();
   }
 
-  /** CLKDIV를 1/256 사이클 단위로 환산한 값. INT=0은 65536이다(표 390). */
-  get divisor() {
-    return (this.clockDivInt || 65536) * 256 + this.clockDivFrac;
-  }
-
-  /** 분주기 위상을 0으로 되돌린다(CTRL.CLKDIV_RESTART). */
-  clkDivRestart() {
-    this.dividerAcc = 0;
-  }
-
-  /**
-   * clk_sys를 `cycles` 사이클 진행시키고 그동안 분주기가 낸 클록 인에이블 수를 돌려준다.
-   * 사이클마다 256을 더하고 CLKDIV에 닿으면 빼며 한 번 낸다. 1차 델타-시그마 분주기와 같다(§3.5.5).
-   */
-  advanceDivider(cycles: number) {
-    const total = this.dividerAcc + 256 * cycles;
-    const divisor = this.divisor;
-    const ticks = Math.floor(total / divisor);
-    this.dividerAcc = total - ticks * divisor;
-    return ticks;
-  }
-
   /**
    * 다음에 이 상태 머신이 상태를 바꾸는 사이클까지 필요한 clk_sys 사이클 수.
    * delay 중이면 남은 delay를 건너뛰고, 멈춘 명령은 해제 조건을 매 틱 확인한다.
@@ -961,7 +934,7 @@ export class StateMachine {
    */
   cyclesUntilAction() {
     const ticks = this.shifter.autopullPending && !this.fifos.txEmpty ? 1 : this.delayCounter + 1;
-    return Math.max(1, Math.ceil((ticks * this.divisor - this.dividerAcc) / 256));
+    return this.divider.cyclesUntil(ticks);
   }
 
   checkWait() {
@@ -1095,23 +1068,13 @@ export class RPPIO extends BasePeripheral implements Peripheral {
   pinDirections = 0;
   oldPinValues = 0;
   oldPinDirections = 0;
-  /**
-   * 다음 상태 머신 동작 시각까지 거는 가상 시계 알람.
-   * 알람이 불리면 시각을 역산한 값과 무관하게 겨냥한 사이클까지 진행한다.
-   * 역산만 쓰면 큰 시각에서 부동소수점 오차로 0사이클이 나와 같은 시각에 알람이 끝없이 다시 걸린다.
-   */
-  private readonly alarm = this.rp2040.clock.createAlarm(() => {
-    this.advance(this.alarmCycle);
-    this.schedule();
+  /** 가상 시계 → clk_sys 사이클 환산, 분주기 진행, 다음 동작 시각 알람 */
+  private readonly cycles = new PioCycleDriver({
+    clock: this.rp2040.clock,
+    frequency: () => this.rp2040.clocks.frequency('sys'),
+    machines: this.machines,
+    onStepped: () => this.checkChangedPins(),
   });
-  /** 사이클 번호 0의 가상 시각(ns). clk_sys가 바뀐 시각이다. */
-  private baseNanos = this.rp2040.clock.nanos;
-  /** `baseNanos` 이후 분주기와 상태 머신에 반영한 clk_sys 사이클 수 */
-  private syncedCycles = 0;
-  /** 알람이 겨냥한 사이클 번호(`baseNanos` 기준) */
-  private alarmCycle = 0;
-  /** `baseNanos` 이후의 사이클 길이를 정하는 clk_sys 주파수(Hz) */
-  private sysFreq = 0;
 
   /**
    * INTR은 FIFO 수준(비트 7:0)과 `irq` 플래그(비트 11:8)에서 계산하는 읽기 전용 값이다.
@@ -1141,7 +1104,6 @@ export class RPPIO extends BasePeripheral implements Peripheral {
    * 핀 출력은 0으로 둔다. GPIO에는 알리지 않는다. RP2040이 IO_BANK0 리셋이나 리셋 후처리로 핀을 다시 맞춘다.
    */
   reset() {
-    this.alarm.cancel();
     this.instructions.fill(0);
     for (const machine of this.machines) {
       machine.reset();
@@ -1152,10 +1114,7 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     this.pinDirections = 0;
     this.oldPinValues = 0;
     this.oldPinDirections = 0;
-    this.baseNanos = this.rp2040.clock.nanos;
-    this.syncedCycles = 0;
-    this.alarmCycle = 0;
-    this.sysFreq = this.rp2040.clocks.frequency('sys');
+    this.cycles.reset();
     this.interrupts.reset();
   }
 
@@ -1178,16 +1137,7 @@ export class RPPIO extends BasePeripheral implements Peripheral {
       clear: [],
       computed: () => this.fifoAndIrqFlags,
     });
-    this.sysFreq = rp2040.clocks.frequency('sys');
-    rp2040.clocks.onChange('sys', (hz) => {
-      // 바뀌기 전 주파수로 지금까지의 사이클을 반영한 뒤 새 주파수로 이어간다.
-      // 사이클 중간에 바뀌면 남은 부분은 버린다.
-      this.advance();
-      this.sysFreq = hz;
-      this.baseNanos = this.rp2040.clock.nanos;
-      this.syncedCycles = 0;
-      this.schedule();
-    });
+    rp2040.clocks.onChange('sys', (hz) => this.cycles.frequencyChanged(hz));
   }
 
   /** FIFO 수준(비트 7:0)과 `irq` 플래그(비트 11:8)로 만드는 INTR 값 */
@@ -1279,9 +1229,9 @@ export class RPPIO extends BasePeripheral implements Peripheral {
 
   writeUint32(offset: number, value: number) {
     // 쓰기가 상태 머신 상태를 바꾸기 전에 지금 시각까지 진행해 두고, 쓴 뒤에 다음 동작 시각을 다시 건다.
-    this.advance();
+    this.cycles.advance();
     this.writeRegister(offset, value);
-    this.schedule();
+    this.cycles.schedule();
   }
 
   private writeRegister(offset: number, value: number) {
@@ -1308,7 +1258,7 @@ export class RPPIO extends BasePeripheral implements Peripheral {
             this.machines[index].restart();
           }
           if (value & (1 << (8 + index))) {
-            this.machines[index].clkDivRestart();
+            this.machines[index].divider.restart();
           }
         }
         // SM_RESTART가 OUT_STICKY 쓰기를 거둔 뒤 다른 OUT_STICKY 상태 머신의 쓰기가 드러나면 그 핀이 바뀐다
@@ -1411,65 +1361,10 @@ export class RPPIO extends BasePeripheral implements Peripheral {
     this.checkChangedPins();
   }
 
-  /**
-   * 가상 시계의 현재 시각까지 clk_sys 사이클을 진행한다.
-   * 분주기는 SM_ENABLE과 무관하게 돌고, 켜진 상태 머신은 분주기가 낸 틱마다 한 사이클을 실행한다(§3.5.5).
-   */
-  private advance(minCycle = 0) {
-    const { sysFreq } = this;
-    const nanos = this.rp2040.clock.nanos;
-    if (sysFreq <= 0) {
-      this.baseNanos = nanos;
-      this.syncedCycles = 0;
-      return;
-    }
-    // 사이클 경계 시각은 baseNanos에서 매번 곱해 구한다. 더해 나가면 오차가 쌓인다.
-    // 알람은 사이클 경계 시각에 불려서 나눗셈 결과가 정수에 가깝다. 부동소수점 오차만 흡수한다.
-    const elapsed = Math.floor(((nanos - this.baseNanos) * sysFreq) / 1e9 + 1e-6);
-    const cycles = Math.max(elapsed, minCycle) - this.syncedCycles;
-    if (cycles <= 0) {
-      return;
-    }
-    this.syncedCycles += cycles;
-    let executed = false;
-    for (const machine of this.machines) {
-      let ticks = machine.advanceDivider(cycles);
-      if (machine.enabled) {
-        for (; ticks > 0; ticks--) {
-          machine.step();
-          executed = true;
-        }
-      }
-    }
-    if (executed) {
-      this.checkChangedPins();
-    }
-  }
-
-  /** 켜진 상태 머신 중 가장 이른 동작 시각에 알람을 건다. 켜진 머신이 없으면 알람을 걸지 않는다. */
-  private schedule() {
-    this.alarm.cancel();
-    if (this.sysFreq <= 0) {
-      return;
-    }
-    let cycles = Infinity;
-    for (const machine of this.machines) {
-      if (machine.enabled) {
-        cycles = Math.min(cycles, machine.cyclesUntilAction());
-      }
-    }
-    if (cycles === Infinity) {
-      return;
-    }
-    this.alarmCycle = this.syncedCycles + cycles;
-    const target = this.baseNanos + (this.alarmCycle * 1e9) / this.sysFreq;
-    this.alarm.schedule(Math.max(0, target - this.rp2040.clock.nanos));
-  }
-
   stop() {
     for (const machine of this.machines) {
       machine.enabled = false;
     }
-    this.alarm.cancel();
+    this.cycles.cancel();
   }
 }
