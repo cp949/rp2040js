@@ -52,7 +52,7 @@ function createServerWithRegisters() {
 }
 
 // 레지스터 번호 0~15는 r0~r15, 16은 xPSR, 17~22는 msp·psp·primask·basepri·faultmask·control이다.
-// p 응답의 폭은 지금 번호와 무관하게 4바이트다.
+// p 응답의 폭은 target XML의 비트 폭을 바이트로 올린 값이다. 0x13~0x16은 1바이트다.
 const READ_TABLE: [number, string][] = [
   ...[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n): [number, string] => [
     n,
@@ -64,10 +64,10 @@ const READ_TABLE: [number, string][] = [
   [0x10, le32(0x81000000)],
   [0x11, le32(0x20002000)],
   [0x12, le32(0x20003000)],
-  [0x13, le32(1)],
-  [0x14, le32(0)],
-  [0x15, le32(0)],
-  [0x16, le32(1)],
+  [0x13, '01'],
+  [0x14, '00'],
+  [0x15, '00'],
+  [0x16, '01'],
 ];
 
 describe('GDBServer 레지스터 읽기(g, p)', () => {
@@ -80,7 +80,7 @@ describe('GDBServer 레지스터 읽기(g, p)', () => {
   });
 
   it.each(READ_TABLE.map(([n, hex]) => [hexLabel(n), n, hex] as const))(
-    'p%s는 4바이트 값을 돌려준다',
+    'p%s는 레지스터 폭만큼 돌려준다',
     (_label, regnum, hex) => {
       const { server } = createServerWithRegisters();
       expect(server.processGDBMessage(`p${regnum.toString(16)}`)).toBe(gdbMessage(hex));
@@ -195,7 +195,7 @@ describe('GDBServer 레지스터 쓰기(P) 배치', () => {
       ['GDBServer', 'TODO BASEPRI'],
       ['GDBServer', 'TODO faultmask'],
     ]);
-    expect(server.processGDBMessage('p14')).toBe(gdbMessage(le32(0)));
+    expect(server.processGDBMessage('p14')).toBe(gdbMessage('00'));
   });
 });
 

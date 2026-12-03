@@ -70,21 +70,27 @@ describe('GDB 레지스터 읽기', () => {
     special.set(SYSM_CONTROL, 2);
     expect(readRegister(core, 0x11)).toBe(le32(0x20002000));
     expect(readRegister(core, 0x12)).toBe(le32(0x20003000));
-    expect(readRegister(core, 0x13)).toBe(le32(1));
-    expect(readRegister(core, 0x16)).toBe(le32(2));
+    expect(readRegister(core, 0x13)).toBe('01');
+    expect(readRegister(core, 0x16)).toBe('02');
   });
 
-  it('BASEPRI(0x14)와 faultmask(0x15)는 0을 돌려주고 경고를 한 번씩 남긴다', () => {
+  it('BASEPRI(0x14)와 faultmask(0x15)는 0을 1바이트로 돌려주고 경고를 한 번씩 남긴다', () => {
     const { core } = createFakeCore();
     const warn = vi.fn();
-    expect(readRegister(core, 0x14, warn)).toBe(le32(0));
-    expect(readRegister(core, 0x15, warn)).toBe(le32(0));
+    expect(readRegister(core, 0x14, warn)).toBe('00');
+    expect(readRegister(core, 0x15, warn)).toBe('00');
     expect(warn.mock.calls).toEqual([['TODO BASEPRI'], ['TODO faultmask']]);
   });
 
   it('경고 함수가 없어도 BASEPRI를 읽을 수 있다', () => {
     const { core } = createFakeCore();
-    expect(readRegister(core, 0x14)).toBe(le32(0));
+    expect(readRegister(core, 0x14)).toBe('00');
+  });
+
+  it('특수 레지스터 값이 폭보다 크면 낮은 바이트만 돌려준다', () => {
+    const { core, special } = createFakeCore();
+    special.set(SYSM_CONTROL, 0x1234);
+    expect(readRegister(core, 0x16)).toBe('34');
   });
 
   it.each([-1, 0x17, Number.NaN, 1.5])('없는 번호 %s는 undefined다', (regnum) => {

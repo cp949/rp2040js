@@ -141,12 +141,17 @@ export function readAllRegisters(core: GDBRegisterCore) {
   return hex;
 }
 
-/** `p` 응답의 본문. 없는 번호면 undefined다. 응답은 번호와 상관없이 4바이트다. */
+/**
+ * `p` 응답의 본문. 없는 번호면 undefined다.
+ * 응답은 target XML의 비트 폭을 바이트로 올린 만큼이다. GDB 원격 프로토콜은 레지스터 크기만큼 보내라고 한다.
+ */
 export function readRegister(core: GDBRegisterCore, regnum: number, warn?: GDBRegisterWarn) {
-  if (!REGISTERS[regnum]) {
+  const register = REGISTERS[regnum];
+  if (!register) {
     return undefined;
   }
-  return encodeHexUint32(readValue(core, regnum, warn));
+  // 리틀 엔디언이라 앞 바이트가 낮은 바이트다. 폭이 4바이트보다 좁으면 낮은 바이트만 남긴다.
+  return encodeHexUint32(readValue(core, regnum, warn)).slice(0, byteWidth(register) * 2);
 }
 
 /**
@@ -160,7 +165,7 @@ export function writeRegister(
   warn?: GDBRegisterWarn,
 ) {
   const register = REGISTERS[regnum];
-  if (!register || bytes.length !== Math.ceil(register.bitsize / 8)) {
+  if (!register || bytes.length !== byteWidth(register)) {
     return false;
   }
   const valueBuffer = new Uint8Array(4);
@@ -188,6 +193,11 @@ export function stopReplyRegisters(core: GDBRegisterCore) {
     pairs.push(`${encodeHexByte(regnum)}:${encodeHexUint32(readValue(core, regnum))}`);
   }
   return pairs.join(';');
+}
+
+/** target XML의 비트 폭을 바이트로 올린 값. `p`가 보내는 바이트 수이고 `P`가 받는 바이트 수다. */
+function byteWidth(register: RegisterLayout) {
+  return Math.ceil(register.bitsize / 8);
 }
 
 function readValue(core: GDBRegisterCore, regnum: number, warn?: GDBRegisterWarn) {
