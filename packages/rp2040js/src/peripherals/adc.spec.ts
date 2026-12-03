@@ -66,6 +66,42 @@ describe('RPADC', () => {
     expect(channels.slice(0, 4)).toEqual([1, 2, 1, 2]);
   });
 
+  // RROBIN은 변환이 끝나면 AINSEL이 켜진 다음 입력으로 돈다고 적는다(§4.9.2.1, 535쪽). 채널 4 다음은 채널 0이다.
+  it('라운드로빈은 채널 4 다음에 채널 0으로 돌아온다', () => {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    const channels: number[] = [];
+    const onADCRead = rp2040.adc.onADCRead;
+    rp2040.adc.onADCRead = (channel) => {
+      channels.push(channel);
+      onADCRead(channel);
+    };
+    rp2040.writeUint32(CS, (0b11111 << CS_RROBIN_SHIFT) | CS_START_MANY | CS_EN);
+    clock.advance(SAMPLE_US * 6);
+    expect(channels.slice(0, 7)).toEqual([0, 1, 2, 3, 4, 0, 1]);
+  });
+
+  it('RROBIN이 채널 0과 4만 켜면 두 채널을 번갈아 변환한다', () => {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    const channels: number[] = [];
+    const onADCRead = rp2040.adc.onADCRead;
+    rp2040.adc.onADCRead = (channel) => {
+      channels.push(channel);
+      onADCRead(channel);
+    };
+    rp2040.writeUint32(CS, (0b10001 << CS_RROBIN_SHIFT) | CS_START_MANY | CS_EN);
+    clock.advance(SAMPLE_US * 4);
+    expect(channels.slice(0, 5)).toEqual([0, 4, 0, 4, 0]);
+  });
+
+  // 표 590(540쪽): RESULT는 비트 11:0이다.
+  it('RESULT는 12비트만 돌려준다', () => {
+    const rp2040 = new RP2040(new MockClock());
+    rp2040.adc.completeADCRead(0x1abc, false);
+    expect(rp2040.readUint32(ADC_BASE + 0x04)).toBe(0xabc);
+  });
+
   it('FIFO는 8개 결과를 넘치지 않고 담는다', () => {
     const clock = new MockClock();
     const rp2040 = new RP2040(clock);
