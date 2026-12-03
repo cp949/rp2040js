@@ -4,13 +4,13 @@ import { expect } from 'vitest';
 import { MockClock } from '../src/clock/mock-clock.js';
 import { RP2040 } from '../src/rp2040.js';
 
-export const CLOCKS_BASE = 0x40008000;
+const CLOCKS_BASE = 0x40008000;
 export const CLK_REF_CTRL = CLOCKS_BASE + 0x30;
 export const CLK_SYS_CTRL = CLOCKS_BASE + 0x3c;
 export const CLK_SYS_DIV = CLOCKS_BASE + 0x40;
 export const CLK_USB_CTRL = CLOCKS_BASE + 0x54;
 export const CLK_USB_DIV = CLOCKS_BASE + 0x58;
-export const CLK_SYS_SELECTED = CLOCKS_BASE + 0x44;
+const CLK_SYS_SELECTED = CLOCKS_BASE + 0x44;
 export const CLK_SYS_RESUS_CTRL = CLOCKS_BASE + 0x78;
 export const CLK_SYS_RESUS_STATUS = CLOCKS_BASE + 0x7c;
 export const WAKE_EN0 = CLOCKS_BASE + 0xa0;
@@ -24,13 +24,13 @@ export const INTE = CLOCKS_BASE + 0xbc;
 export const INTF = CLOCKS_BASE + 0xc0;
 export const INTS = CLOCKS_BASE + 0xc4;
 
-export const PLL_SYS_BASE = 0x40028000;
+const PLL_SYS_BASE = 0x40028000;
 export const PLL_CS = PLL_SYS_BASE + 0x00;
 export const PLL_PWR = PLL_SYS_BASE + 0x04;
 export const PLL_FBDIV_INT = PLL_SYS_BASE + 0x08;
 export const PLL_PRIM = PLL_SYS_BASE + 0x0c;
 
-export const PLL_USB_BASE = 0x4002c000;
+const PLL_USB_BASE = 0x4002c000;
 
 export const XOSC_CTRL = 0x40024000;
 export const XOSC_DORMANT = 0x40024008;
