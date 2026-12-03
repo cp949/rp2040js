@@ -493,7 +493,10 @@ export class StateMachine {
     const destination = arg >> 5;
 
     if (bitCount === 0) {
-      this.writeOutValue(destination, this.outputShiftReg, 32);
+      // 32비트를 모두 밀어내므로 OSR에는 0이 남는다(§3.4.5.2). JS의 `>>> 32`는 시프트하지 않아 따로 처리한다.
+      const value = this.outputShiftReg >>> 0;
+      this.outputShiftReg = 0;
+      this.writeOutValue(destination, value, 32);
       this.outputShiftCount = 32;
     } else {
       if (this.shiftCtrl & SHIFTCTRL_OUT_SHIFTDIR) {

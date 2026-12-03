@@ -2004,6 +2004,39 @@ describe('PIO', () => {
 });
 
 // INTR은 FIFO 수준과 irq 플래그에서 계산한다. IRQ0 그룹과 IRQ1 그룹이 서로 다른 라인을 구동한다.
+// §3.4.5.2: OUT은 OSR에서 비트 수만큼 밀어내고 출력 시프트 카운트를 그만큼 올린다(32에서 포화).
+// 비트 수 32(00000으로 인코딩)도 OSR을 모두 밀어내 OSR에는 0이 남는다.
+describe('PIO: OUT 비트 수 32', () => {
+  function createMachine(shiftCtrl: number) {
+    const rp2040 = new RP2040();
+    const sm = rp2040.pio[0].machines[0];
+    rp2040.writeUint32(SM0_SHIFTCTRL, shiftCtrl);
+    return { rp2040, sm };
+  }
+
+  it.each([
+    ['오른쪽', OUT_SHIFTDIR],
+    ['왼쪽', 0],
+  ])('%s 시프트에서 OUT X, 32는 OSR을 비우고 이어지는 OUT은 0을 읽는다', (_name, shiftCtrl) => {
+    const { rp2040, sm } = createMachine(shiftCtrl);
+    rp2040.writeUint32(SM0_INSTR, pioMOV(PIO_MOV_DEST_OSR, PIO_OP_INVERT, PIO_SRC_NULL));
+    rp2040.writeUint32(SM0_INSTR, pioOUT(PIO_DEST_X, 32));
+    expect(sm.x).toBe(0xffffffff);
+    expect(sm.outputShiftReg).toBe(0);
+    rp2040.writeUint32(SM0_INSTR, pioOUT(PIO_DEST_Y, 8));
+    expect(sm.y).toBe(0);
+  });
+
+  it('OUT ISR, 32는 ISR 카운트를 32로 두고 OSR을 비운다', () => {
+    const { rp2040, sm } = createMachine(OUT_SHIFTDIR);
+    rp2040.writeUint32(SM0_INSTR, pioMOV(PIO_MOV_DEST_OSR, PIO_OP_INVERT, PIO_SRC_NULL));
+    rp2040.writeUint32(SM0_INSTR, pioOUT(6, 32));
+    expect(sm.inputShiftReg).toBe(0xffffffff);
+    expect(sm.inputShiftCount).toBe(32);
+    expect(sm.outputShiftReg).toBe(0);
+  });
+});
+
 describe('PIO: 인터럽트 레지스터와 IRQ 라인', () => {
   const PIO0_BASE = 0x50200000;
   const PIO_INTR = PIO0_BASE + 0x128;
