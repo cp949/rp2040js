@@ -138,5 +138,5 @@ CLOCKS 블록의 FC0 레지스터(0x80~0x9c)는 표 240~247의 필드 폭과 리
 - `packages/rp2040js/src/peripherals/pll.spec.ts`가 PWR·LOCK·주파수·`onChange`와 꺼진 PLL에서 clk_sys가 마지막 값을 유지하는지 확인한다.
 - `packages/rp2040js/src/peripherals/xosc.spec.ts`와 `rosc.spec.ts`가 `running`·`frequency`·`onChange`를 확인한다. `rosc.spec.ts`는 DIV 주파수, clk_ref 추종, RANDOMBIT도 확인한다.
 - `packages/rp2040js/src/peripherals/clocks-fc0.spec.ts`가 FC0 레지스터, 소스별 측정, DIED, PASS·SLOW·FAST 경계, pico-sdk 호출 순서를 확인한다.
-- `packages/rp2040js/src/clock-frequency-counter.spec.ts`가 칩 없이 가짜 소스·가짜 주파수 조회로 레지스터 폭, 소스·클록별 조회, DIED, PASS·SLOW·FAST 경계를 확인한다.
+- `packages/rp2040js/src/clock-frequency-counter.spec.ts`가 칩 없이 가짜 소스·가짜 주파수 조회로 SRC 번호와 조회 함수의 대응, 지원하지 않는 SRC의 DIED, SRC 8비트 폭, 주소 범위를 확인한다. 레지스터 폭과 PASS·SLOW·FAST 판정은 위 `clocks-fc0.spec.ts`가 맡는다.
 - MicroPython `os.urandom`이 서로 다른 바이트를 내는지는 [외부 펌웨어 호환성](../firmware-compatibility.md)에 있다.

@@ -1,4 +1,5 @@
 // UartRxTimeout의 알람 상태를 가상 시계(MockClock)와 콜백 기록으로 확인한다.
+// RTRIS 켜기·끄기와 보율 변경은 uart.spec.ts가 레지스터로 확인하므로, 여기서는 그 시험이 보지 않는 경로(울린 뒤 재시작, 재조정의 분기)만 둔다.
 // 칩 모델과 UART 레지스터 없이 `periodNanos`·`canRaise`·`setInterrupt`만 가짜로 둔다. Vitest의 Node 환경에서 실행한다.
 import { describe, expect, it } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
@@ -21,39 +22,18 @@ function setup({ periodNanos = 100_000 } = {}) {
 }
 
 describe('UartRxTimeout: 알람', () => {
-  it('restart() 뒤 시간 초과 길이가 지나면 RTINTR를 켠다', () => {
+  it('시간 초과 길이가 지나야 켜지고, 울린 뒤에는 다시 켜지지 않다가 새 문자를 받으면 다시 센다', () => {
     const { clock, timeout, state } = setup();
     timeout.restart();
     clock.advance(99);
     expect(state.interrupts).toEqual([]);
     clock.advance(1);
     expect(state.interrupts).toEqual([true]);
-  });
-
-  it('울린 뒤에는 새 문자를 받을 때까지 다시 켜지지 않는다', () => {
-    const { clock, timeout, state } = setup();
-    timeout.restart();
     clock.advance(1000);
     expect(state.interrupts).toEqual([true]);
-  });
-
-  it('새 문자를 받으면 시간을 처음부터 다시 센다', () => {
-    const { clock, timeout, state } = setup();
     timeout.restart();
-    clock.advance(60);
-    timeout.restart();
-    clock.advance(60);
-    expect(state.interrupts).toEqual([]);
-    clock.advance(40);
-    expect(state.interrupts).toEqual([true]);
-  });
-
-  it('켤 수 없는 상태(UART 꺼짐, FIFO 빔)이면 울려도 RTINTR를 켜지 않는다', () => {
-    const { clock, timeout, state } = setup();
-    state.canRaise = false;
-    timeout.restart();
-    clock.advance(1000);
-    expect(state.interrupts).toEqual([]);
+    clock.advance(100);
+    expect(state.interrupts).toEqual([true, true]);
   });
 
   it('cancel()은 알람을 취소하고 RTINTR를 내린다', () => {
@@ -64,36 +44,9 @@ describe('UartRxTimeout: 알람', () => {
     clock.advance(1000);
     expect(state.interrupts).toEqual([false]);
   });
-
-  it('cancel()은 켜진 RTINTR도 내린다', () => {
-    const { clock, timeout, state } = setup();
-    timeout.restart();
-    clock.advance(100);
-    timeout.cancel();
-    expect(state.interrupts).toEqual([true, false]);
-  });
-
-  it('시간 초과 길이가 0이면 세지 않고 RTINTR를 내린다', () => {
-    const { clock, timeout, state } = setup({ periodNanos: 0 });
-    timeout.restart();
-    clock.advance(1000);
-    expect(state.interrupts).toEqual([false]);
-  });
 });
 
 describe('UartRxTimeout: reschedule()', () => {
-  it('알람이 걸려 있으면 마지막 수신 시각을 기준으로 남은 시간을 다시 맞춘다', () => {
-    const { clock, timeout, state } = setup();
-    timeout.restart();
-    clock.advance(50);
-    state.periodNanos = 200_000;
-    timeout.reschedule();
-    clock.advance(149);
-    expect(state.interrupts).toEqual([]);
-    clock.advance(1);
-    expect(state.interrupts).toEqual([true]);
-  });
-
   it('새 길이가 이미 지났으면 바로 RTINTR를 켠다', () => {
     const { clock, timeout, state } = setup();
     timeout.restart();
