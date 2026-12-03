@@ -272,6 +272,31 @@ describe('UsbDeviceEndpoint: OUT 전송', () => {
       expect(env.bufferControl() >>> 16).toBe(AVAILABLE0 | 8);
     });
 
+    it('CPU가 준비를 거두면 대기 중이던 요청을 잊고 다시 준비하면 새로 요청한다', () => {
+      env.writeBufferControl(AVAILABLE0 | 8);
+      env.writeBufferControl(0);
+      env.writeBufferControl(AVAILABLE0 | 8);
+      expect(reads(env.events)).toEqual([8, 8]);
+    });
+
+    it('EP0의 길이 0 OUT 요청은 요청 시점에 AVAILABLE을 지우고 BUFF_STATUS를 올리지 않는다', () => {
+      const ep0 = setup({ endpoint: 0, out: true });
+      ep0.writeBufferControl(AVAILABLE0 | PID0);
+      expect(ep0.bufferControl()).toBe(PID0);
+      expect(ep0.events).toEqual([{ type: 'read', length: 0 }]);
+    });
+
+    it('EP0의 길이 0이 아닌 OUT 요청은 데이터가 올 때까지 AVAILABLE을 둔다', () => {
+      const ep0 = setup({ endpoint: 0, out: true });
+      ep0.writeBufferControl(AVAILABLE0 | 8);
+      expect(ep0.bufferControl()).toBe(AVAILABLE0 | 8);
+    });
+
+    it('길이 0 OUT도 EP0이 아니면 데이터가 올 때까지 AVAILABLE을 둔다', () => {
+      env.writeBufferControl(AVAILABLE0);
+      expect(env.bufferControl()).toBe(AVAILABLE0);
+    });
+
     it('AVAILABLE이 아닌 절반에 도착한 데이터는 버린다', () => {
       env.endpoint.readDone(new Uint8Array([1, 2]));
       expect(dataAt(0, 2)).toEqual([0, 0]);

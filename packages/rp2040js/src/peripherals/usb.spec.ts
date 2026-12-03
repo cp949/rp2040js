@@ -408,6 +408,18 @@ describe('RPUSBController: 장치 모드 엔드포인트 버퍼', () => {
     expect(dev.rp2040.readUint32(INTR) & INTR_TRANS_COMPLETE).toBe(0);
   });
 
+  it('EP0 OUT 길이 0 요청(상태 단계)은 호스트 응답 없이 AVAILABLE이 지워지고 BUFF_STATUS를 올리지 않는다', () => {
+    const dev = device();
+    dev.dpramWrite(bufferControl(0, true), BUF_AVAILABLE | 0);
+    expect(dev.readRequests).toEqual([{ endpoint: 0, length: 0 }]);
+    expect(dev.dpramRead(bufferControl(0, true)) & BUF_AVAILABLE).toBe(0);
+    dev.clock.advance(100);
+    expect(dev.buffStatus()).toBe(0);
+    // TinyUSB는 AVAILABLE이 남은 버퍼를 다시 준비하면 panic한다. 같은 버퍼를 다시 준비할 수 있어야 한다.
+    dev.dpramWrite(bufferControl(0, true), BUF_AVAILABLE | 0);
+    expect(dev.readRequests).toHaveLength(2);
+  });
+
   it('AVAILABLE 없이 쓴 버퍼 제어 값은 전송을 시작하지 않는다', () => {
     const dev = device();
     configure(dev, 1, false);
