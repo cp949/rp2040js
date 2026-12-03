@@ -58,13 +58,18 @@ export class PioClockDivider {
 export interface PioCycleMachine {
   /** CTRL.SM_ENABLE. 꺼진 머신도 분주기는 돈다. */
   readonly enabled: boolean;
+
+  /** CLKDIV와 분주기 누산값 */
   readonly divider: PioClockDivider;
+
   /** 다음에 이 머신이 상태를 바꾸는 사이클까지 필요한 clk_sys 사이클 수 */
   cyclesUntilAction(): number;
+
   /** 분주기가 클록 인에이블을 낸 사이클 하나를 실행한다. */
   step(): void;
 }
 
+/** `PioCycleDriver`가 칩 모델 대신 받는 가상 시계, clk_sys 주파수 조회, 상태 머신 목록, 알림 콜백 */
 export interface PioCycleDriverOptions {
   /** 알람을 만들고 현재 시각(ns)을 알려 주는 가상 시계 */
   clock: IClock;
