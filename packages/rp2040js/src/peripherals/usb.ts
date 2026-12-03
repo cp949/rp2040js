@@ -236,6 +236,11 @@ export class RPUSBController extends BasePeripheral {
   onResetReceived?: () => void;
   onEndpointWrite?: (endpoint: number, buffer: Uint8Array) => void;
   onEndpointRead?: (endpoint: number, byteCount: number) => void;
+  /**
+   * `endpointReadDone`로 예약한 데이터가 장치 엔드포인트에 전달된 뒤에 불린다.
+   * 호스트 모델이 다음 전송을 시작해도 되는 시점을 안다.
+   */
+  onEndpointReadDone?: (endpoint: number) => void;
 
   readDelayMicroseconds = 10;
   writeDelayMicroseconds = 10; // Determined empirically
@@ -323,6 +328,7 @@ export class RPUSBController extends BasePeripheral {
             const buffer = this.endpointReadAlarms[i].buffers.shift();
             if (buffer) {
               this.deviceEndpoints[i * 2 + 1].readDone(buffer);
+              this.onEndpointReadDone?.(i);
             }
           }),
         ),

@@ -177,14 +177,6 @@ export class UsbDeviceEndpoint {
     }
     const length = half & USB_BUF_CTRL_LEN_MASK;
     this.logStart(this.bufferOffset + this.select * USB_BUF1_OFFSET, length);
-    if (this.endpoint === 0 && length === 0) {
-      // EP0의 길이 0 OUT은 IN 컨트롤 전송의 상태 단계다. 실제 호스트는 길이 0 패킷을 보내 끝낸다.
-      // USBCDC는 응답하지 않고 곧바로 다음 SETUP을 보낸다. TinyUSB는 AVAILABLE이 남은 버퍼를 다시 준비하면
-      // panic하므로, 이 요청은 요청 시점에 AVAILABLE만 지우고 BUFF_STATUS는 올리지 않는다(기존 동작).
-      this.writeSelectedHalf(half & ~USB_BUF_CTRL_AVAILABLE);
-      this.host.startRead(this.endpoint, length);
-      return;
-    }
     this.readPending = true;
     this.host.startRead(this.endpoint, length);
   }
