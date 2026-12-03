@@ -198,6 +198,34 @@ describe('DMA sniffer', () => {
     expect(t8.cpu.readUint32(SNIFF_DATA)).toBe(0x22);
   });
 
+  // 데이터시트가 정의하지 않은 CALC 값은 누산값을 바꾸지 않는다고 정했다(가정).
+  it.each([4, 13])('정의되지 않은 CALC %i는 누산값을 바꾸지 않는다', (calc) => {
+    const t = setup();
+    t.cpu.writeUint32(SNIFF_DATA, 0x1234abcd);
+    t.cpu.writeUint32(SNIFF_CTRL, sniffCtrl(calc));
+    transfer(t, TEXT, 0);
+    expect(t.cpu.readUint32(SNIFF_DATA)).toBe(0x1234abcd);
+  });
+
+  it('CRC16은 SNIFF_DATA의 하위 16비트만 시드로 쓰고 결과 상위 16비트를 0으로 둔다', () => {
+    const t = setup();
+    t.cpu.writeUint32(SNIFF_DATA, 0xabcdffff);
+    t.cpu.writeUint32(SNIFF_CTRL, sniffCtrl(CALC_CRC16));
+    transfer(t, TEXT, 0);
+    expect(t.cpu.readUint32(SNIFF_DATA)).toBe(0x29b1);
+  });
+
+  it('EVEN은 시드의 비트 0만 쓰고 나머지 시드 비트는 버린다', () => {
+    const t = setup();
+    t.cpu.writeUint32(SNIFF_DATA, 0xfffffffe);
+    t.cpu.writeUint32(SNIFF_CTRL, sniffCtrl(CALC_EVEN));
+    transfer(t, [0x01], 0); // 시드 비트 0은 0이고 데이터의 1 비트 수는 홀수다
+    expect(t.cpu.readUint32(SNIFF_DATA)).toBe(1);
+    t.cpu.writeUint32(SNIFF_DATA, 0xffffffff);
+    transfer(t, [0x03], 0); // 시드 비트 0은 1이고 데이터의 1 비트 수는 짝수다
+    expect(t.cpu.readUint32(SNIFF_DATA)).toBe(1);
+  });
+
   it('SNIFF_EN이 꺼진 채널, DMACH가 다른 채널, sniffer가 꺼진 상태는 누산값을 바꾸지 않는다', () => {
     const bytes = [1, 2, 3];
     const t = setup();
