@@ -1072,7 +1072,9 @@ export class StateMachine {
         if (irqValue === this.waitPolarity) {
           this.waiting = false;
           if (irqValue) {
+            // WAIT 1 IRQ가 플래그를 소비한다. INTR의 IRQ 플래그 비트가 바뀌므로 라인을 다시 계산한다.
             this.pio.irq &= ~(1 << this.waitIndex);
+            this.pio.interrupts.refresh();
           }
         }
         break;

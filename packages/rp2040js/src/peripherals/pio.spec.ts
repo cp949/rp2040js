@@ -2502,6 +2502,26 @@ describe('PIO: 인터럽트 레지스터와 IRQ 라인', () => {
     expect(pending(rp2040, IRQ_NUMBER.PIO0_IRQ0)).toBe(true);
   });
 
+  it('WAIT 1 IRQ가 플래그를 지우면 IRQ 라인이 내려간다', () => {
+    const rp2040 = new RP2040(new SimulationClock());
+    let level = false;
+    const setInterrupt = rp2040.setInterrupt.bind(rp2040);
+    rp2040.setInterrupt = (irq, value) => {
+      if (irq === IRQ_NUMBER.PIO0_IRQ0) {
+        level = value;
+      }
+      setInterrupt(irq, value);
+    };
+    rp2040.writeUint32(INSTR_MEM0, pioWAIT(true, PIO_WAIT_SRC_IRQ, 0));
+    rp2040.writeUint32(IRQ0_INTE, SM_IRQ0_FLAG);
+    rp2040.writeUint32(PIO_IRQ_FORCE, 0x1);
+    expect(level).toBe(true);
+    rp2040.pio[0].machines[0].enabled = true;
+    rp2040.pio[0].step();
+    expect(rp2040.readUint32(PIO_IRQ_FLAGS) & 0x1).toBe(0);
+    expect(level).toBe(false);
+  });
+
   it('INTF의 XOR·SET·CLR 별칭은 현재 값에 적용되고 12비트로 잘린다', () => {
     const rp2040 = new RP2040(new SimulationClock());
     for (const reg of [IRQ0_INTF, IRQ1_INTF]) {
