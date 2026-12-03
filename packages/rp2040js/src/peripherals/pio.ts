@@ -1280,7 +1280,7 @@ export class RPPIO extends BasePeripheral implements Peripheral {
         this.inputSyncBypass = value;
         break;
       case IRQ_FORCE:
-        // IRQ 플래그는 8개(7:0)라 위 비트는 저장하지 않는다(표 IRQ_FORCE)
+        // 데이터시트 §3.7 IRQ_FORCE: 비트 7:0만 있다. 위 비트는 IRQ 읽기 값에 남기지 않는다
         this.irq |= value & 0xff;
         this.irqUpdated();
         break;

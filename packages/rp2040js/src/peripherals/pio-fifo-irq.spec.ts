@@ -67,6 +67,16 @@ import {
 } from '../utils/pio-assembler.js';
 import { DREQChannel } from './dma.js';
 
+const PIO0_BASE = 0x50200000;
+const PIO_IRQ_FLAGS = PIO0_BASE + 0x30;
+const PIO_IRQ_FORCE = PIO0_BASE + 0x34;
+const INPUT_SYNC_BYPASS = PIO0_BASE + 0x38;
+const SM3_SHIFTCTRL = PIO0_BASE + 0x118;
+const SM3_INSTR = PIO0_BASE + 0x120;
+const ATOMIC_XOR = 0x1000;
+const ATOMIC_SET = 0x2000;
+const ATOMIC_CLEAR = 0x3000;
+
 describe('PIO', () => {
   let cpu: ICortexTestDriver;
 
@@ -459,18 +469,12 @@ describe('PIO', () => {
 });
 
 describe('PIO: 인터럽트 레지스터와 IRQ 라인', () => {
-  const PIO0_BASE = 0x50200000;
   const PIO_INTR = PIO0_BASE + 0x128;
-  const PIO_IRQ_FLAGS = PIO0_BASE + 0x30;
-  const PIO_IRQ_FORCE = PIO0_BASE + 0x34;
   const IRQ0_INTF = PIO0_BASE + 0x130;
   const IRQ0_INTS = PIO0_BASE + 0x134;
   const IRQ1_INTE = PIO0_BASE + 0x138;
   const IRQ1_INTF = PIO0_BASE + 0x13c;
   const IRQ1_INTS = PIO0_BASE + 0x140;
-  const ATOMIC_XOR = 0x1000;
-  const ATOMIC_SET = 0x2000;
-  const ATOMIC_CLEAR = 0x3000;
   const SM_IRQ0_FLAG = 1 << 8;
   const pending = (rp2040: RP2040, irq: number) => !!(rp2040.core.nvic.pending & (1 << irq));
 
@@ -553,12 +557,6 @@ describe('PIO: 인터럽트 레지스터와 IRQ 라인', () => {
 });
 
 describe('PIO: 비트 31이 서도 부호 없는 값으로 읽는다', () => {
-  const PIO0_BASE = 0x50200000;
-  const PIO_IRQ_FLAGS = PIO0_BASE + 0x30;
-  const PIO_IRQ_FORCE = PIO0_BASE + 0x34;
-  const SM3_SHIFTCTRL = PIO0_BASE + 0x118;
-  const SM3_INSTR = PIO0_BASE + 0x120;
-
   it('FJOIN_RX인 SM3의 RX FIFO가 8칸 차면 FLEVEL의 RX3 수준(bit 28~31)을 부호 없이 읽는다', () => {
     const rp2040 = new RP2040(new SimulationClock());
     rp2040.writeUint32(SM3_SHIFTCTRL, FJOIN_RX);
@@ -568,7 +566,7 @@ describe('PIO: 비트 31이 서도 부호 없는 값으로 읽는다', () => {
     expect(rp2040.readUint32(FLEVEL)).toBe(0x80000000);
   });
 
-  it('멈춘 PULL이 EXECCTRL.EXEC_STALLED(bit 31)를 켜면 EXECCTRL을 부호 없이 읽는다', () => {
+  it('멈춘 PULL이 EXECCTRL.EXEC_STALLED(비트 31)를 켜면 EXECCTRL을 부호 없이 읽는다', () => {
     const rp2040 = new RP2040(new SimulationClock());
     rp2040.writeUint32(SM0_INSTR, pioPULL(false, true));
     expect(rp2040.readUint32(SM0_EXECCTRL)).toBe((EXECCTRL_EXEC_STALLED | (0x1f << 12)) >>> 0);
@@ -582,20 +580,14 @@ describe('PIO: 비트 31이 서도 부호 없는 값으로 읽는다', () => {
 });
 
 describe('PIO: 원자적 별칭 쓰기 결과가 비트 31을 켜도 부호 없는 값으로 읽는다', () => {
-  const PIO0_BASE = 0x50200000;
-  const INPUT_SYNC_BYPASS = PIO0_BASE + 0x38;
-  const SM0_PINCTRL_ADDR = PIO0_BASE + 0xdc;
-  const ATOMIC_XOR = 0x1000;
-  const ATOMIC_SET = 0x2000;
-
   it('SM0_PINCTRL에 XOR 별칭으로 SIDESET_COUNT 상위 비트를 쓰면 부호 없이 읽는다', () => {
     const rp2040 = new RP2040(new SimulationClock());
-    rp2040.writeUint32(SM0_PINCTRL_ADDR, 0);
-    rp2040.writeUint32(SM0_PINCTRL_ADDR | ATOMIC_XOR, 0x80000000);
-    expect(rp2040.readUint32(SM0_PINCTRL_ADDR)).toBe(0x80000000);
+    rp2040.writeUint32(SM0_PINCTRL, 0);
+    rp2040.writeUint32(SM0_PINCTRL | ATOMIC_XOR, 0x80000000);
+    expect(rp2040.readUint32(SM0_PINCTRL)).toBe(0x80000000);
   });
 
-  it('INPUT_SYNC_BYPASS에 SET 별칭으로 bit 31을 쓰면 부호 없이 읽는다', () => {
+  it('INPUT_SYNC_BYPASS에 SET 별칭으로 비트 31을 쓰면 부호 없이 읽는다', () => {
     const rp2040 = new RP2040(new SimulationClock());
     rp2040.writeUint32(INPUT_SYNC_BYPASS | ATOMIC_SET, 0x80000000);
     expect(rp2040.readUint32(INPUT_SYNC_BYPASS)).toBe(0x80000000);
