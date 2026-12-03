@@ -40,7 +40,7 @@ export class PioPinOutput {
   private oldDirections = 0;
 
   /**
-   * OUT_STICKY가 계속 내보내는 상태 머신별 가장 최근의 OUT/SET 쓰기(§3.5.6.1 표 391).
+   * OUT_STICKY가 계속 내보내는 상태 머신별 가장 최근의 OUT·SET·MOV PINS 쓰기(§3.5.6.1 표 391).
    * 레벨과 방향은 따로 기억한다(가정). 없으면 내보낼 쓰기가 없다.
    */
   private readonly stickyValues: (PinWindow | null)[] = Array(MACHINE_COUNT).fill(null);
@@ -63,7 +63,7 @@ export class PioPinOutput {
   }
 
   /**
-   * 상태 머신 `machine`의 OUT/SET/사이드셋이 `firstPin`부터 `count`개 핀에 `value`를 쓴다.
+   * 상태 머신 `machine`의 OUT·SET·MOV PINS·사이드셋이 `firstPin`부터 `count`개 핀에 `value`를 쓴다.
    * `sticky`면 이 쓰기를 기억해 `release()` 전까지 계속 내보낸다.
    */
   drive(
@@ -88,17 +88,10 @@ export class PioPinOutput {
    * 거둔 쓰기가 있었으면 true를 돌려준다. 그때는 다른 sticky가 드러나 핀이 바뀔 수 있다.
    */
   release(machine: number, target?: PioPinTarget) {
-    let released = false;
-    for (const each of target ? [target] : (['values', 'directions'] as const)) {
-      const windows = this.stickyOf(each);
-      const window = windows[machine];
-      if (window) {
-        this.commit(window, each);
-        windows[machine] = null;
-        released = true;
-      }
-    }
-    return released;
+    // 호출마다 배열을 만들지 않는다. enable 0인 OUT이 명령마다 이 경로를 지난다.
+    const values = target !== 'directions' && this.releaseWindow(machine, 'values');
+    const directions = target !== 'values' && this.releaseWindow(machine, 'directions');
+    return values || directions;
   }
 
   /** 지난 확인 뒤 바뀐 핀이 있으면 `onChanged`로 알린다. */
@@ -121,6 +114,18 @@ export class PioPinOutput {
     this.oldDirections = 0;
     this.stickyValues.fill(null);
     this.stickyDirections.fill(null);
+  }
+
+  /** 상태 머신 하나의 sticky 창을 래치에 접어 넣고 지운다. 거둔 창이 있었으면 true다. */
+  private releaseWindow(machine: number, target: PioPinTarget) {
+    const windows = this.stickyOf(target);
+    const window = windows[machine];
+    if (!window) {
+      return false;
+    }
+    this.commit(window, target);
+    windows[machine] = null;
+    return true;
   }
 
   private stickyOf(target: PioPinTarget) {
