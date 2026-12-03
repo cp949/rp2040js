@@ -1,5 +1,5 @@
 // UartRxTimeout의 알람 상태를 가상 시계(MockClock)와 콜백 기록으로 확인한다.
-// RTRIS 켜기·끄기와 보율 변경은 uart.spec.ts가 레지스터로 확인하므로, 여기서는 그 시험이 보지 않는 경로(울린 뒤 재시작, 재조정의 분기)만 둔다.
+// RTRIS 켜기·끄기와 보율 변경은 uart-rx-interrupt.spec.ts가 레지스터로 확인하므로, 여기서는 그 시험이 보지 않는 경로(울린 뒤 재시작, 재조정의 분기)만 둔다.
 // 칩 모델과 UART 레지스터 없이 `periodNanos`·`canRaise`·`setInterrupt`만 가짜로 둔다. Vitest의 Node 환경에서 실행한다.
 import { describe, expect, it } from 'vitest';
 import { MockClock } from '../clock/mock-clock.js';
