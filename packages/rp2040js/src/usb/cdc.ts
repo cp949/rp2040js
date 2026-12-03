@@ -134,7 +134,7 @@ export class USBCDC {
           this.onDeviceConnected?.();
         }
       }
-      if (endpoint === ENDPOINT_ZERO && buffer.length > 1) {
+      if (endpoint === ENDPOINT_ZERO && buffer.length > 0) {
         if (
           buffer.length === CONFIGURATION_DESCRIPTOR_SIZE &&
           buffer[1] === DescriptorType.Configration &&

@@ -392,6 +392,50 @@ describe('USBCDC 컨트롤 읽기의 상태 단계', () => {
   });
 });
 
+describe('USBCDC 설정 디스크립터 길이', () => {
+  // wTotalLength가 65(= 64 + 1)라 마지막 데이터 패킷이 1바이트다.
+  const descriptors65 = [
+    ...[9, 2, 65, 0, 2, 1, 0, 128, 125], // Configuration descriptor
+    ...[9, 4, 0, 0, 1, 2, 2, 0, 4], // Interface descriptor (CDC 통신)
+    ...[5, 36, 0, 32, 1],
+    ...[5, 36, 1, 0, 1],
+    ...[4, 36, 2, 2],
+    ...[7, 5, 129, 3, 8, 0, 16], // Endpoint (interrupt)
+    ...[9, 4, 1, 0, 2, 10, 0, 0, 0], // Interface descriptor (CDC 데이터)
+    ...[7, 5, 2, 2, 64, 0, 0], // Endpoint (bulk OUT 2)
+    ...[7, 5, 130, 2, 64, 0, 0], // Endpoint (bulk IN 2)
+    ...[3, 48, 0], // 알 수 없는 디스크립터. 길이를 65바이트로 맞춘다.
+  ];
+
+  it('전체 길이가 65바이트인 장치 응답이 열거를 끝낸다', () => {
+    expect(descriptors65).toHaveLength(65);
+    const setups: number[][] = [];
+    const usb = {
+      resetDevice() {},
+      sendSetupPacket(packet: Uint8Array) {
+        setups.push(Array.from(packet));
+      },
+      endpointReadDone() {},
+    } as Partial<RPUSBController> as RPUSBController;
+    const cdc = new USBCDC(usb);
+    const connected = vi.fn();
+    cdc.onDeviceConnected = connected;
+    usb.onEndpointWrite!(0, new Uint8Array(0)); // SET_ADDRESS 응답
+    usb.onEndpointWrite!(0, new Uint8Array(descriptors65.slice(0, 9)));
+    finishStatusStage(usb);
+    setups.length = 0;
+
+    // 전체 디스크립터는 64바이트와 1바이트 두 패킷으로 온다.
+    usb.onEndpointWrite!(0, new Uint8Array(descriptors65.slice(0, 64)));
+    usb.onEndpointWrite!(0, new Uint8Array(descriptors65.slice(64)));
+    finishStatusStage(usb);
+    expect(setups.map((setup) => setup[1])).toEqual([9]); // SET_CONFIGURATION
+
+    usb.onEndpointWrite!(0, new Uint8Array(0)); // SET_CONFIGURATION 응답
+    expect(connected).toHaveBeenCalledTimes(1);
+  });
+});
+
 // 장치가 USB를 다시 켜면(칩 리셋 뒤 펌웨어 재시작) 호스트 모델이 처음부터 다시 열거해야 한다.
 describe('USBCDC 재열거', () => {
   it('장치가 USB를 다시 켜면 설정 디스크립터를 다시 요청하고 연결 콜백을 다시 부른다', () => {
