@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestDriver } from '../test-utils/create-test-driver.js';
 import { ICortexTestDriver } from '../test-utils/test-driver.js';
+import { MockClock } from './clock/mock-clock.js';
 import { RP2040, SIO_START_ADDRESS } from './rp2040.js';
+import { opcodeLDRimm } from './utils/assembler.js';
 
 //Hardware Divider registers absolute address
 const SIO_DIV_UDIVIDEND = SIO_START_ADDRESS + 0x060; //  Divider unsigned dividend
@@ -221,5 +223,99 @@ describe('RPSIO: 스핀락 31이 비트 31을 켜도 부호 없는 값으로 읽
     const rp2040 = new RP2040();
     rp2040.readUint32(SIO_SPINLOCK31);
     expect(rp2040.readUint32(SIO_SPINLOCKST)).toBe(0x80000000);
+  });
+});
+
+// GPIO_IN·GPIO_HI_IN은 레지스터 하나로 핀 전체를 읽는다. 읽기 알림도 레지스터 단위이며 핀을 구분하지 않는다.
+describe('SIO GPIO_IN 읽기 알림', () => {
+  const GPIO_IN = SIO_START_ADDRESS + 0x004;
+  const GPIO_HI_IN = SIO_START_ADDRESS + 0x008;
+  const GPIO_OUT = SIO_START_ADDRESS + 0x010;
+
+  it('GPIO_IN을 읽을 때마다 리스너를 부른다', () => {
+    const rp2040 = new RP2040();
+    const reads: string[] = [];
+    rp2040.sio.addGpioInReadListener((register) => reads.push(register));
+    rp2040.readUint32(GPIO_IN);
+    rp2040.readUint32(GPIO_IN);
+    expect(reads).toEqual(['GPIO_IN', 'GPIO_IN']);
+  });
+
+  it('GPIO_HI_IN을 읽으면 레지스터 이름을 GPIO_HI_IN으로 알린다', () => {
+    const rp2040 = new RP2040();
+    const reads: string[] = [];
+    rp2040.sio.addGpioInReadListener((register) => reads.push(register));
+    rp2040.readUint32(GPIO_HI_IN);
+    expect(reads).toEqual(['GPIO_HI_IN']);
+  });
+
+  it('입력 레지스터가 아닌 SIO 레지스터를 읽으면 알리지 않는다', () => {
+    const rp2040 = new RP2040();
+    const listener = vi.fn();
+    rp2040.sio.addGpioInReadListener(listener);
+    rp2040.readUint32(GPIO_OUT);
+    rp2040.readUint32(SIO_START_ADDRESS); // CPUID
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('해제 함수를 부르면 이후 읽기를 알리지 않는다', () => {
+    const rp2040 = new RP2040();
+    const listener = vi.fn();
+    const remove = rp2040.sio.addGpioInReadListener(listener);
+    rp2040.readUint32(GPIO_IN);
+    expect(remove()).toBe(true);
+    rp2040.readUint32(GPIO_IN);
+    rp2040.readUint32(GPIO_HI_IN);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('리스너가 여럿이면 모두 부르고 하나만 해제할 수 있다', () => {
+    const rp2040 = new RP2040();
+    const first = vi.fn();
+    const second = vi.fn();
+    const removeFirst = rp2040.sio.addGpioInReadListener(first);
+    rp2040.sio.addGpioInReadListener(second);
+    rp2040.readUint32(GPIO_IN);
+    removeFirst();
+    rp2040.readUint32(GPIO_IN);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(2);
+  });
+
+  it('리스너가 있어도 없어도 같은 값을 읽는다', () => {
+    const rp2040 = new RP2040();
+    rp2040.gpio[3].setInputValue(true);
+    rp2040.gpio[17].setInputValue(true);
+    rp2040.qspi[1].setInputValue(false);
+    const gpioWithout = rp2040.readUint32(GPIO_IN);
+    const hiWithout = rp2040.readUint32(GPIO_HI_IN);
+    expect(gpioWithout).toBe((1 << 3) | (1 << 17));
+
+    const remove = rp2040.sio.addGpioInReadListener(() => {});
+    expect(rp2040.readUint32(GPIO_IN)).toBe(gpioWithout);
+    expect(rp2040.readUint32(GPIO_HI_IN)).toBe(hiWithout);
+    remove();
+    expect(rp2040.readUint32(GPIO_IN)).toBe(gpioWithout);
+  });
+
+  it('리스너 안에서 읽은 코어 번호와 시각이 읽은 명령의 것이다', () => {
+    const clock = new MockClock();
+    const rp2040 = new RP2040(clock);
+    const seen: { core: number; nanos: number }[] = [];
+    rp2040.sio.addGpioInReadListener(() => {
+      seen.push({ core: rp2040.currentCore.index, nanos: clock.nanos });
+    });
+    clock.advance(5); // 5 µs
+    // core1이 LDR로 GPIO_IN을 읽는다. 명령은 RAM에 쓴다.
+    const core1 = rp2040.cores[1];
+    core1.registers[1] = SIO_START_ADDRESS;
+    rp2040.writeUint16(0x20000000, opcodeLDRimm(0, 1, 0x004));
+    core1.PC = 0x20000000;
+    core1.executeInstruction();
+    rp2040.readUint32(GPIO_IN); // 명령 밖 호스트 읽기는 core0이다
+    expect(seen).toEqual([
+      { core: 1, nanos: 5000 },
+      { core: 0, nanos: 5000 },
+    ]);
   });
 });

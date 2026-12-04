@@ -1,6 +1,6 @@
 {
   "name": "@cp949/rp2040js",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Raspberry Pi Pico (RP2040) Emulator",
   "repository": {
     "type": "git",
