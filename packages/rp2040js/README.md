@@ -82,12 +82,14 @@ console.log('r0:', rp2040.core.registers[0]); // r0: 42
 | --------- | ----------------------------------------------------------------------------------------- |
 | UART 출력 | `rp2040.uart[0].onByte = (value) => { ... }`                                              |
 | GPIO      | `rp2040.gpio[n]`의 `addListener`, `setInputValue`                                         |
+| GPIO 읽기 | `rp2040.sio.addGpioInReadListener((register) => { ... })`                                 |
 | USB CDC   | `new USBCDC(rp2040.usbCtrl)`의 `onSerialData`, `sendSerialByte`                           |
 | PIO       | `rp2040.pio[0]`, `rp2040.pio[1]`                                                          |
 | 클록      | `rp2040.clocks.frequency('sys')`, `rp2040.clocks.onChange('sys', (hz, oldHz) => { ... })` |
 | 리셋 원인 | `rp2040.vregAndChipReset.chipReset('power-on' \| 'run' \| 'debug-port')`                  |
 | watchdog  | `rp2040.watchdog.onWatchdogTrigger = () => { ... }`                                       |
 
+- `rp2040.sio.addGpioInReadListener()`는 SIO `GPIO_IN`·`GPIO_HI_IN`을 읽을 때마다 읽은 레지스터 이름(`'GPIO_IN'`·`'GPIO_HI_IN'`)으로 콜백을 부르고, 해제 함수를 돌려준다. 핀은 구분하지 않는다. 코어 명령, DMA, 호스트의 `rp2040.readUint32`, GDB의 읽기를 구분하지 않는다. 읽은 코어는 `rp2040.currentCore.index`, 시각은 `rp2040.clock.nanos`다. 콜백은 읽은 명령이 시작한 시각에 불리고, 값은 콜백의 영향을 받지 않는다.
 - `rp2040.gpio[n].ctrl`, `padValue`, `irqStatus`, `irqEnableMask`, `irqForceMask`는 읽기 전용이다. pad와 CTRL은 펌웨어가 레지스터로 쓰고, 호스트 코드는 `writePad`, `writeCtrl`, `writeIrqEnable`, `writeIrqForce`로 쓴다.
 - `onByte`는 펌웨어가 UARTDR에 쓴 문자의 프레임 전송이 끝나는 시점(IBRD·FBRD·LCR_H 기준 가상 시간)에 호출한다. IBRD가 0이면 쓰는 즉시 호출한다. 호스트가 `uart.feedByte(value)`로 보낸 문자는 UARTEN과 RXE가 켜져 있을 때만 받고, RX FIFO(32칸, FEN=0이면 1칸)가 가득 차면 버리고 오버런을 표시한다.
 - 펌웨어가 클록 레지스터를 쓰기 전 clk_sys·clk_peri는 125 MHz, clk_adc는 48 MHz다. 리셋 값이 아니라 pico-sdk 기본 설정 뒤의 값이다.

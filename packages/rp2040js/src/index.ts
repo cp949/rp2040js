@@ -10,6 +10,7 @@ export { RPWatchdog } from './peripherals/watchdog.js';
 export { type ChipResetSource } from './peripherals/vreg-and-chip-reset.js';
 export { RP2040, type ClockListener } from './rp2040.js';
 export { Simulator } from './simulator.js';
+export { type SIOGpioInReadListener } from './sio.js';
 export { TickGenerator, type TickSource } from './tick-generator.js';
 export { USBCDC } from './usb/cdc.js';
 export {

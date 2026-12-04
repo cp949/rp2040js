@@ -60,6 +60,12 @@ const SPINLOCK_ST = 0x5c;
 const SPINLOCK0 = 0x100;
 const SPINLOCK31 = 0x17c;
 
+/**
+ * `GPIO_IN`·`GPIO_HI_IN` 읽기 알림을 받는 함수. 읽은 레지스터 이름을 받는다.
+ * 읽은 코어는 `rp2040.currentCore.index`, 시각은 `rp2040.clock.nanos`로 얻는다.
+ */
+export type SIOGpioInReadListener = (register: 'GPIO_IN' | 'GPIO_HI_IN') => void;
+
 /** 코어마다 하나씩 있는 SIO 블록. 나눗셈기 하나와 보간기 둘이다(§2.3.1). */
 class CoreLocalSIO {
   readonly divider: HardwareDivider;
@@ -88,6 +94,7 @@ export class RPSIO {
   // 코어별 FIFO_ST.WOF·ROE
   private readonly fifoWriteOverflow = [false, false];
   private readonly fifoReadUnderflow = [false, false];
+  private readonly gpioInReadListeners = new Set<SIOGpioInReadListener>();
 
   constructor(private readonly rp2040: RP2040) {
     rp2040.gpioOutputSources.register(FUNCTION_SIO, {
@@ -195,6 +202,23 @@ export class RPSIO {
     return NOT_IN_BLOCK;
   }
 
+  /**
+   * `GPIO_IN`·`GPIO_HI_IN`을 읽을 때마다 `callback`을 부른다. 해제 함수를 돌려준다.
+   * - 레지스터 단위 알림이다. 핀은 구분하지 않는다.
+   * - 값을 계산한 뒤 돌려주기 전에 부르므로 읽은 값은 리스너의 영향을 받지 않는다.
+   * - 코어 명령, DMA, 호스트 코드(`rp2040.readUint32`), GDB의 읽기를 구분하지 않는다.
+   */
+  addGpioInReadListener(callback: SIOGpioInReadListener) {
+    this.gpioInReadListeners.add(callback);
+    return () => this.gpioInReadListeners.delete(callback);
+  }
+
+  private notifyGpioInRead(register: 'GPIO_IN' | 'GPIO_HI_IN') {
+    for (const listener of this.gpioInReadListeners) {
+      listener(register);
+    }
+  }
+
   readUint32(offset: number) {
     if (offset >= SPINLOCK0 && offset <= SPINLOCK31) {
       const bitIndexMask = 1 << ((offset - SPINLOCK0) / 4);
@@ -218,8 +242,13 @@ export class RPSIO {
         return this.fifoStatus(this.rp2040.currentCore.index);
       case FIFO_RD:
         return this.readFifo(this.rp2040.currentCore.index);
-      case GPIO_IN:
-        return this.rp2040.gpioValues;
+      case GPIO_IN: {
+        const value = this.rp2040.gpioValues;
+        if (this.gpioInReadListeners.size !== 0) {
+          this.notifyGpioInRead('GPIO_IN');
+        }
+        return value;
+      }
       case GPIO_HI_IN: {
         const { qspi } = this.rp2040;
         let result = 0;
@@ -227,6 +256,9 @@ export class RPSIO {
           if (qspi[qspiIndex].inputValue) {
             result |= 1 << qspiIndex;
           }
+        }
+        if (this.gpioInReadListeners.size !== 0) {
+          this.notifyGpioInRead('GPIO_HI_IN');
         }
         return result;
       }
